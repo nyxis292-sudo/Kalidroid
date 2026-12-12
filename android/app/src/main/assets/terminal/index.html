@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Kalidroid Terminal</title>
+  <link rel="stylesheet" href="xterm.min.css" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #0a0e17; overflow: hidden;
+    }
+    #terminal {
+      width: 100%; height: 100%;
+      padding: 4px; box-sizing: border-box;
+    }
+  </style>
+</head>
+<body>
+  <div id="terminal"></div>
+  <script src="xterm.min.js"></script>
+  <script src="xterm-addon-fit.min.js"></script>
+  <script>
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'monospace',
+      scrollback: 3000,
+      theme: {
+        background: '#0a0e17',
+        foreground: '#e2e8f0',
+        cursor: '#38bdf8',
+        selectionBackground: '#1e3a5f'
+      }
+    });
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById('terminal'));
+    fitAddon.fit();
+
+    let ws = null;
+    let reconnectTimer = null;
+    const decoder = new TextDecoder('utf-8');
+
+    function sendResize() {
+      fitAddon.fit();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    }
+
+    function connect() {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      ws = new WebSocket('ws://127.0.0.1:7681');
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        sendResize();
+        term.focus();
+      };
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          term.write(decoder.decode(new Uint8Array(ev.data), { stream: true }));
+        } else {
+          term.write(ev.data);
+        }
+      };
+
+      ws.onclose = () => {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connect, 1200);
+      };
+    }
+
+    term.onData((data) => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', data: data }));
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      setTimeout(sendResize, 80);
+    });
+
+    window.sendKey = function(str) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', data: str }));
+      }
+      term.focus();
+    };
+
+    window.setFontSize = function(delta) {
+      const next = Math.max(9, Math.min(22, (term.options.fontSize || 13) + delta));
+      term.options.fontSize = next;
+      sendResize();
+    };
+
+    connect();
+  </script>
+</body>
+</html>

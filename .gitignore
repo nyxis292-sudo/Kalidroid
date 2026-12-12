@@ -6,6 +6,15 @@ kali-arm64/
 *.tar.gz
 SHA256SUMS
 
+# Android Gradle build outputs & downloaded APK rootfs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/kali-rootfs.tar.xz
+*.apk
+*.aab
+
 # Runtime state, logs & secrets
 *.log
 *.pid

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kali_bg">#0A0E17</color>
+    <color name="kali_surface">#121A2B</color>
+    <color name="kali_border">#1E293B</color>
+    <color name="kali_accent">#38BDF8</color>
+    <color name="kali_green">#22C55E</color>
+    <color name="kali_text">#E2E8F0</color>
+    <color name="kali_muted">#94A3B8</color>
+</resources>

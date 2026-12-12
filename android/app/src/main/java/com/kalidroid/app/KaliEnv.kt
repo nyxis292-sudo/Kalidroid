@@ -1,0 +1,254 @@
+package com.kalidroid.app
+
+import android.content.Context
+import android.os.Environment
+import java.io.File
+
+class KaliEnv(private val context: Context) {
+    val homeDir: File = File(context.filesDir, "kalidroid")
+    val rootDir: File = File(homeDir, "kali-arm64")
+    val stateDir: File = File(homeDir, "state")
+    val procDir: File = File(homeDir, "proc_binds")
+    val shmDir: File = File(homeDir, "shm")
+    val emptyDir: File = File(homeDir, "empty")
+    val tmpDir: File = File(homeDir, "tmp")
+    val logDir: File = File(homeDir, "logs")
+    val nativeDir: String = context.applicationInfo.nativeLibraryDir
+
+    val prootBin: String get() = "$nativeDir/libproot.so"
+    val tarBin: String get() = "$nativeDir/libtar.so"
+    val xzBin: String get() = "$nativeDir/libxz.so"
+    val prootLoader: String get() = "$nativeDir/libproot_loader.so"
+    val prootLoader32: String get() = "$nativeDir/libproot_loader32.so"
+
+    fun isInstalled(): Boolean {
+        return File(rootDir, ".kalidroid_extracted").exists() && File(rootDir, "etc").isDirectory
+    }
+
+    fun hasDesktopPackages(): Boolean {
+        return File(rootDir, "usr/bin/vncserver").exists() &&
+            File(rootDir, "usr/bin/startxfce4").exists() &&
+            File(rootDir, "usr/share/novnc").isDirectory
+    }
+
+    fun ensureRuntimeDirs() {
+        listOf(homeDir, stateDir, procDir, shmDir, emptyDir, tmpDir, logDir).forEach { it.mkdirs() }
+        File(rootDir, "tmp").mkdirs()
+        File(rootDir, "dev/shm").mkdirs()
+        File(rootDir, "root").mkdirs()
+
+        runCatching { android.system.Os.chmod(File(rootDir, "tmp").absolutePath, 0x3FF) }
+        runCatching { android.system.Os.chmod(shmDir.absolutePath, 0x3FF) }
+
+        writeProcFallback("stat", """
+            cpu  1000 0 500 80000 100 0 50 0 0 0
+            cpu0 250 0 125 20000 25 0 12 0 0 0
+            cpu1 250 0 125 20000 25 0 12 0 0 0
+            cpu2 250 0 125 20000 25 0 13 0 0 0
+            cpu3 250 0 125 20000 25 0 13 0 0 0
+            intr 100000
+            ctxt 200000
+            btime 1700000000
+            processes 5000
+            procs_running 1
+            procs_blocked 0
+        """.trimIndent() + "\n")
+
+        writeProcFallback("uptime", "3600.00 14000.00\n")
+        writeProcFallback("loadavg", "0.15 0.10 0.05 1/120 1000\n")
+        writeProcFallback(
+            "version",
+            "Linux version ${System.getProperty("os.version") ?: "5.15.0"} (kalidroid@android) #1 SMP PREEMPT\n"
+        )
+        writeProcFallback("vmstat", """
+            nr_free_pages 200000
+            nr_inactive_anon 50000
+            nr_active_anon 80000
+            nr_inactive_file 100000
+            nr_active_file 60000
+        """.trimIndent() + "\n")
+    }
+
+    private fun writeProcFallback(name: String, content: String) {
+        val sysFile = File("/proc/$name")
+        if (!sysFile.canRead()) {
+            File(procDir, name).writeText(content)
+        }
+    }
+
+    fun hostEnv(): Array<String> = arrayOf(
+        "PATH=/system/bin:/system/xbin",
+        "LD_LIBRARY_PATH=$nativeDir",
+        "PROOT_LOADER=$prootLoader",
+        "PROOT_LOADER_32=$prootLoader32",
+        "PROOT_TMP_DIR=${tmpDir.absolutePath}",
+        "TMPDIR=${tmpDir.absolutePath}",
+        "HOME=${homeDir.absolutePath}",
+        "TERM=xterm-256color"
+    )
+
+    fun buildProotShellArgs(guestCommand: List<String>? = null): Array<String> {
+        ensureRuntimeDirs()
+        val args = mutableListOf(
+            prootBin,
+            "--link2symlink",
+            "-0",
+            "-r", rootDir.absolutePath,
+            "-b", "/dev",
+            "-b", "/proc",
+            "-b", "/sys",
+            "-b", "${emptyDir.absolutePath}:/sys/fs/selinux",
+            "-b", "/dev/urandom:/dev/random",
+            "-b", "${shmDir.absolutePath}:/dev/shm",
+            "-w", "/root"
+        )
+
+        for (pfile in listOf("stat", "uptime", "loadavg", "version", "vmstat")) {
+            val hostFile = File("/proc/$pfile")
+            val bindFile = File(procDir, pfile)
+            if (!hostFile.canRead() && bindFile.exists()) {
+                args.add("-b")
+                args.add("${bindFile.absolutePath}:/proc/$pfile")
+            }
+        }
+
+        val sdcard = Environment.getExternalStorageDirectory()
+        if (sdcard != null && sdcard.exists() && sdcard.canRead()) {
+            args.add("-b")
+            args.add("${sdcard.absolutePath}:/sdcard")
+        }
+
+        args.addAll(
+            listOf(
+                "/usr/bin/env", "-i",
+                "HOME=/root",
+                "USER=root",
+                "TERM=xterm-256color",
+                "LANG=C.UTF-8",
+                "LC_ALL=C.UTF-8",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            )
+        )
+
+        if (guestCommand != null && guestCommand.isNotEmpty()) {
+            args.addAll(guestCommand)
+        } else {
+            val shell = if (File(rootDir, "usr/bin/zsh").exists()) "/usr/bin/zsh" else "/bin/bash"
+            args.add(shell)
+            args.add("-l")
+        }
+        return args.toTypedArray()
+    }
+
+    fun configureGuestDefaults() {
+        ensureRuntimeDirs()
+        val etcDir = File(rootDir, "etc")
+        etcDir.mkdirs()
+
+        val resolv = File(etcDir, "resolv.conf")
+        if (resolv.exists()) resolv.delete()
+        resolv.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+
+        val hosts = File(etcDir, "hosts")
+        if (!hosts.exists() || !hosts.readText().contains("localhost")) {
+            hosts.writeText("127.0.0.1 localhost kali\n::1 localhost ip6-localhost ip6-loopback\n")
+        }
+
+        val aptConfDir = File(etcDir, "apt/apt.conf.d")
+        aptConfDir.mkdirs()
+        File(aptConfDir, "99kalidroid-proot").writeText("APT::Sandbox::User \"root\";\n")
+
+        val localBin = File(rootDir, "usr/local/bin")
+        localBin.mkdirs()
+        val bwrapWrapper = File(localBin, "bwrap")
+        bwrapWrapper.writeText(
+            """
+            #!/bin/sh
+            if [ ! -r /proc/sys/kernel/overflowuid ]; then
+                echo "bwrap: No permissions to create a new namespace" >&2
+                exit 1
+            fi
+            exec /usr/bin/bwrap "${'$'}@"
+            """.trimIndent() + "\n"
+        )
+        runCatching { android.system.Os.chmod(bwrapWrapper.absolutePath, 0x1ED) }
+    }
+
+    fun extractEmbeddedRootfs(onProgress: (Int, String) -> Unit) {
+        ensureRuntimeDirs()
+        if (rootDir.exists()) {
+            rootDir.deleteRecursively()
+        }
+        rootDir.mkdirs()
+
+        val assetName = "kali-rootfs.tar.xz"
+        val totalBytes = context.assets.openFd(assetName).use { it.length }.coerceAtLeast(1L)
+
+        onProgress(2, "Đang giải nén Kali ARM64 rootfs...")
+
+        val cmd = listOf(
+            "/system/bin/sh", "-c",
+            "\"$xzBin\" -dc -T1 --memlimit-decompress=128MiB | \"$prootBin\" --link2symlink \"$tarBin\" -xf - -C \"${rootDir.absolutePath}\" --exclude='dev/*' --exclude='./dev/*' --exclude='kali-arm64/dev/*'"
+        )
+        val pb = ProcessBuilder(cmd)
+        val envMap = pb.environment()
+        envMap.clear()
+        for (entry in hostEnv()) {
+            val idx = entry.indexOf('=')
+            if (idx > 0) envMap[entry.substring(0, idx)] = entry.substring(idx + 1)
+        }
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+
+        val errBuf = StringBuilder()
+        val readerThread = Thread {
+            proc.inputStream.bufferedReader().forEachLine { line ->
+                if (errBuf.length < 4000) errBuf.appendLine(line)
+            }
+        }
+        readerThread.start()
+
+        var copied = 0L
+        var lastPct = 2
+        context.assets.open(assetName).use { input ->
+            val out = proc.outputStream
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                copied += n
+                val pct = (2 + ((copied * 90) / totalBytes)).toInt().coerceIn(2, 92)
+                if (pct != lastPct) {
+                    lastPct = pct
+                    onProgress(pct, "Đang giải nén Kali ARM64 ($pct%)...")
+                }
+            }
+            out.flush()
+            out.close()
+        }
+
+        val exitCode = proc.waitFor()
+        readerThread.join(2000)
+
+        // Normalize top-level directory if present (e.g. kali-arm64/)
+        if (!File(rootDir, "etc").isDirectory) {
+            val sub = rootDir.listFiles()?.firstOrNull { it.isDirectory && File(it, "etc").isDirectory }
+            if (sub != null) {
+                sub.listFiles()?.forEach { child ->
+                    child.renameTo(File(rootDir, child.name))
+                }
+                sub.delete()
+            }
+        }
+
+        if (!File(rootDir, "etc").isDirectory) {
+            throw IllegalStateException("Giải nén thất bại (exit=$exitCode): $errBuf")
+        }
+
+        onProgress(95, "Đang cấu hình Kali Linux & proot...")
+        configureGuestDefaults()
+        File(rootDir, ".kalidroid_extracted").writeText("ok\n")
+        onProgress(100, "Sẵn sàng!")
+    }
+}

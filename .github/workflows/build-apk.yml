@@ -1,0 +1,71 @@
+name: Build Kalidroid APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK, and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" "cmake;3.22.1"
+
+      - name: Download & verify Kali NetHunter Nano ARM64 rootfs
+        run: |
+          mkdir -p android/app/src/main/assets
+          BASE_URL="https://kali.download/nethunter-images/current/rootfs"
+          TARBALL="kali-nethunter-rootfs-nano-arm64.tar.xz"
+          curl -fsSL "$BASE_URL/SHA256SUMS" -o /tmp/SHA256SUMS
+          curl -fLC - -o "android/app/src/main/assets/kali-rootfs.tar.xz" "$BASE_URL/$TARBALL"
+          EXPECTED="$(grep " $TARBALL\$" /tmp/SHA256SUMS | awk '{print $1}')"
+          ACTUAL="$(sha256sum android/app/src/main/assets/kali-rootfs.tar.xz | awk '{print $1}')"
+          echo "Expected: $EXPECTED"
+          echo "Actual:   $ACTUAL"
+          [ "$EXPECTED" = "$ACTUAL" ]
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK (with embedded Kali ARM64 rootfs)
+        working-directory: android
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../Kalidroid-arm64.apk
+          ls -lh ../Kalidroid-arm64.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kalidroid-arm64-apk
+          path: Kalidroid-arm64.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create latest Kalidroid-arm64.apk \
+            --title "Kalidroid Latest APK" \
+            --notes "Standalone Android APK (arm64-v8a) with embedded Kali NetHunter Nano ARM64 rootfs, proot, xterm.js PTY terminal, and XFCE/noVNC desktop installer." \
+            2>/dev/null || \
+          gh release upload latest Kalidroid-arm64.apk --clobber
