@@ -95,6 +95,7 @@ class KaliForegroundService : Service() {
                     }
                 } else {
                     kaliEnv.configureGuestDefaults()
+                    kaliEnv.verifyProot()
                 }
 
                 startPtyServer()

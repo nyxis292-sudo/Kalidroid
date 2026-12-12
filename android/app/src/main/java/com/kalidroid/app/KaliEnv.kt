@@ -2,7 +2,13 @@ package com.kalidroid.app
 
 import android.content.Context
 import android.os.Environment
+import android.system.Os
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileOutputStream
 
 class KaliEnv(private val context: Context) {
     val homeDir: File = File(context.filesDir, "kalidroid")
@@ -76,16 +82,23 @@ class KaliEnv(private val context: Context) {
         }
     }
 
-    fun hostEnv(): Array<String> = arrayOf(
-        "PATH=/system/bin:/system/xbin",
-        "LD_LIBRARY_PATH=$nativeDir",
-        "PROOT_LOADER=$prootLoader",
-        "PROOT_LOADER_32=$prootLoader32",
-        "PROOT_TMP_DIR=${tmpDir.absolutePath}",
-        "TMPDIR=${tmpDir.absolutePath}",
-        "HOME=${homeDir.absolutePath}",
-        "TERM=xterm-256color"
-    )
+    fun hostEnv(forceNoSeccomp: Boolean? = null): Array<String> {
+        val noSeccomp = forceNoSeccomp ?: File(stateDir, "proot_no_seccomp").exists()
+        val list = mutableListOf(
+            "PATH=/system/bin:/system/xbin",
+            "LD_LIBRARY_PATH=$nativeDir",
+            "PROOT_LOADER=$prootLoader",
+            "PROOT_LOADER_32=$prootLoader32",
+            "PROOT_TMP_DIR=${tmpDir.absolutePath}",
+            "TMPDIR=${tmpDir.absolutePath}",
+            "HOME=${homeDir.absolutePath}",
+            "TERM=xterm-256color"
+        )
+        if (noSeccomp) {
+            list.add("PROOT_NO_SECCOMP=1")
+        }
+        return list.toTypedArray()
+    }
 
     fun buildProotShellArgs(guestCommand: List<String>? = null): Array<String> {
         ensureRuntimeDirs()
@@ -174,6 +187,15 @@ class KaliEnv(private val context: Context) {
         runCatching { android.system.Os.chmod(bwrapWrapper.absolutePath, 0x1ED) }
     }
 
+    private fun normalizeArchivePath(rawName: String): String {
+        var name = rawName.trimStart('.', '/')
+        if (name == "kali-arm64") return ""
+        if (name.startsWith("kali-arm64/")) {
+            name = name.removePrefix("kali-arm64/")
+        }
+        return name.trimEnd('/')
+    }
+
     fun extractEmbeddedRootfs(onProgress: (Int, String) -> Unit) {
         ensureRuntimeDirs()
         if (rootDir.exists()) {
@@ -186,69 +208,142 @@ class KaliEnv(private val context: Context) {
 
         onProgress(2, "Đang giải nén Kali ARM64 rootfs...")
 
-        val cmd = listOf(
-            "/system/bin/sh", "-c",
-            "\"$xzBin\" -dc -T1 --memlimit-decompress=128MiB | \"$prootBin\" --link2symlink \"$tarBin\" -xf - -C \"${rootDir.absolutePath}\" --exclude='dev/*' --exclude='./dev/*' --exclude='kali-arm64/dev/*'"
-        )
-        val pb = ProcessBuilder(cmd)
-        val envMap = pb.environment()
-        envMap.clear()
-        for (entry in hostEnv()) {
-            val idx = entry.indexOf('=')
-            if (idx > 0) envMap[entry.substring(0, idx)] = entry.substring(idx + 1)
-        }
-        pb.redirectErrorStream(true)
-        val proc = pb.start()
-
-        val errBuf = StringBuilder()
-        val readerThread = Thread {
-            proc.inputStream.bufferedReader().forEachLine { line ->
-                if (errBuf.length < 4000) errBuf.appendLine(line)
-            }
-        }
-        readerThread.start()
-
-        var copied = 0L
+        val pendingHardlinks = mutableListOf<Pair<String, TarArchiveEntry>>()
+        val pendingDirModes = mutableListOf<Pair<File, Int>>()
+        var tarBytesRead = 0L
         var lastPct = 2
-        context.assets.open(assetName).use { input ->
-            val out = proc.outputStream
-            val buffer = ByteArray(65536)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                out.write(buffer, 0, n)
-                copied += n
-                val pct = (2 + ((copied * 90) / totalBytes)).toInt().coerceIn(2, 92)
-                if (pct != lastPct) {
-                    lastPct = pct
-                    onProgress(pct, "Đang giải nén Kali ARM64 ($pct%)...")
-                }
-            }
-            out.flush()
-            out.close()
-        }
+        val buffer = ByteArray(65536)
 
-        val exitCode = proc.waitFor()
-        readerThread.join(2000)
-
-        // Normalize top-level directory if present (e.g. kali-arm64/)
-        if (!File(rootDir, "etc").isDirectory) {
-            val sub = rootDir.listFiles()?.firstOrNull { it.isDirectory && File(it, "etc").isDirectory }
-            if (sub != null) {
-                sub.listFiles()?.forEach { child ->
-                    child.renameTo(File(rootDir, child.name))
+        val countingStream = object : java.io.FilterInputStream(
+            BufferedInputStream(context.assets.open(assetName), 65536)
+        ) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = super.read(b, off, len)
+                if (n > 0) {
+                    tarBytesRead += n
+                    val pct = (2 + ((tarBytesRead * 90) / totalBytes)).toInt().coerceIn(2, 92)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct, "Đang giải nén Kali ARM64 ($pct%)...")
+                    }
                 }
-                sub.delete()
+                return n
             }
         }
 
-        if (!File(rootDir, "etc").isDirectory) {
-            throw IllegalStateException("Giải nén thất bại (exit=$exitCode): $errBuf")
+        XZInputStream(countingStream).use { xzIn ->
+            TarArchiveInputStream(xzIn).use { tarIn ->
+                while (true) {
+                    val entry = tarIn.nextEntry ?: break
+                    val rel = normalizeArchivePath(entry.name)
+                    if (rel.isEmpty() || rel == "dev" || rel.startsWith("dev/")) continue
+                    if (rel.contains("..")) continue
+
+                    val outFile = File(rootDir, rel)
+                    when {
+                        entry.isDirectory -> {
+                            outFile.mkdirs()
+                            pendingDirModes.add(outFile to (entry.mode and 0xFFF))
+                        }
+                        entry.isSymbolicLink -> {
+                            outFile.parentFile?.mkdirs()
+                            if (outFile.exists() || runCatching { Os.lstat(outFile.absolutePath) }.isSuccess) {
+                                outFile.delete()
+                            }
+                            runCatching { Os.symlink(entry.linkName, outFile.absolutePath) }
+                        }
+                        entry.isLink -> {
+                            val targetRel = normalizeArchivePath(entry.linkName)
+                            if (targetRel.isNotEmpty()) {
+                                pendingHardlinks.add(targetRel to entry)
+                            }
+                        }
+                        entry.isFile -> {
+                            outFile.parentFile?.mkdirs()
+                            if (outFile.exists() || runCatching { Os.lstat(outFile.absolutePath) }.isSuccess) {
+                                outFile.delete()
+                            }
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val n = tarIn.read(buffer)
+                                    if (n < 0) break
+                                    fos.write(buffer, 0, n)
+                                }
+                            }
+                            runCatching { Os.chmod(outFile.absolutePath, entry.mode and 0xFFF) }
+                        }
+                    }
+                }
+            }
         }
 
-        onProgress(95, "Đang cấu hình Kali Linux & proot...")
+        onProgress(93, "Đang liên kết tệp hệ thống...")
+        for ((targetRel, entry) in pendingHardlinks) {
+            val rel = normalizeArchivePath(entry.name)
+            val linkFile = File(rootDir, rel)
+            val targetFile = File(rootDir, targetRel)
+            linkFile.parentFile?.mkdirs()
+            if (linkFile.exists() || runCatching { Os.lstat(linkFile.absolutePath) }.isSuccess) {
+                linkFile.delete()
+            }
+            if (targetFile.exists()) {
+                runCatching {
+                    targetFile.inputStream().use { inp ->
+                        FileOutputStream(linkFile).use { out -> inp.copyTo(out) }
+                    }
+                    Os.chmod(linkFile.absolutePath, entry.mode and 0xFFF)
+                }
+            }
+        }
+
+        for ((dirFile, mode) in pendingDirModes.asReversed()) {
+            runCatching { Os.chmod(dirFile.absolutePath, mode) }
+        }
+
+        if (!File(rootDir, "etc").isDirectory) {
+            throw IllegalStateException("Giải nén thất bại: không tìm thấy /etc trong rootfs")
+        }
+
+        onProgress(96, "Đang cấu hình Kali Linux & proot...")
         configureGuestDefaults()
+        verifyProot()
         File(rootDir, ".kalidroid_extracted").writeText("ok\n")
         onProgress(100, "Sẵn sàng!")
+    }
+
+    fun verifyProot() {
+        ensureRuntimeDirs()
+        val probeCmd = buildProotShellArgs(listOf("/bin/sh", "-c", "echo KALIDROID_PROOT_OK"))
+        val (rc1, out1) = runProotProbe(probeCmd, forceNoSeccomp = false)
+        if (rc1 == 0 && out1.contains("KALIDROID_PROOT_OK")) {
+            File(stateDir, "proot_no_seccomp").delete()
+            return
+        }
+        val (rc2, out2) = runProotProbe(probeCmd, forceNoSeccomp = true)
+        if (rc2 == 0 && out2.contains("KALIDROID_PROOT_OK")) {
+            File(stateDir, "proot_no_seccomp").writeText("1\n")
+            return
+        }
+        val diag = "proot=${File(prootBin).canExecute()}, loader=${File(prootLoader).canExecute()}"
+        throw IllegalStateException("Kiểm tra proot thất bại (rc1=$rc1, rc2=$rc2, $diag): ${out2.ifBlank { out1 }}")
+    }
+
+    private fun runProotProbe(cmd: Array<String>, forceNoSeccomp: Boolean): Pair<Int, String> {
+        return try {
+            val pb = ProcessBuilder(*cmd)
+            val envMap = pb.environment()
+            envMap.clear()
+            for (entry in hostEnv(forceNoSeccomp)) {
+                val idx = entry.indexOf('=')
+                if (idx > 0) envMap[entry.substring(0, idx)] = entry.substring(idx + 1)
+            }
+            pb.redirectErrorStream(true)
+            val p = pb.start()
+            val text = p.inputStream.bufferedReader().readText()
+            val rc = p.waitFor()
+            rc to text.trim()
+        } catch (t: Throwable) {
+            -1 to (t.message ?: t.javaClass.simpleName)
+        }
     }
 }

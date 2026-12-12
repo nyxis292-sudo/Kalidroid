@@ -5,64 +5,6 @@
     android:layout_height="match_parent"
     android:background="@color/kali_bg">
 
-    <!-- Setup overlay during first-launch extraction -->
-    <LinearLayout
-        android:id="@+id/setupOverlay"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:background="@color/kali_bg"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="28dp"
-        android:visibility="visible"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <ImageView
-            android:layout_width="64dp"
-            android:layout_height="64dp"
-            android:contentDescription="Kalidroid"
-            android:src="@drawable/ic_kali_terminal" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Kalidroid — Kali Linux ARM64"
-            android:textColor="@color/kali_accent"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/setupStatusText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center"
-            android:text="Đang chuẩn bị môi trường Kali Linux thật..."
-            android:textColor="@color/kali_text"
-            android:textSize="14sp" />
-
-        <ProgressBar
-            android:id="@+id/setupProgressBar"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:max="100"
-            android:progress="5" />
-
-        <Button
-            android:id="@+id/btnRetrySetup"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Thử lại"
-            android:visibility="gone" />
-    </LinearLayout>
-
     <!-- Tab 1: Terminal -->
     <LinearLayout
         android:id="@+id/tabTerminal"
@@ -280,11 +222,73 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@color/kali_surface"
+        android:visibility="gone"
         app:itemIconTint="@color/kali_accent"
         app:itemTextColor="@color/kali_text"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:menu="@menu/bottom_nav_menu" />
+
+    <!-- Setup overlay during first-launch extraction -->
+    <LinearLayout
+        android:id="@+id/setupOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@color/kali_bg"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="visible"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <ImageView
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:contentDescription="Kalidroid"
+            android:src="@drawable/ic_kali_terminal" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Kalidroid — Kali Linux ARM64"
+            android:textColor="@color/kali_accent"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/setupStatusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:maxLines="12"
+            android:scrollbars="vertical"
+            android:text="Đang chuẩn bị môi trường Kali Linux thật..."
+            android:textColor="@color/kali_text"
+            android:textIsSelectable="true"
+            android:textSize="13sp" />
+
+        <ProgressBar
+            android:id="@+id/setupProgressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:max="100"
+            android:progress="5" />
+
+        <Button
+            android:id="@+id/btnRetrySetup"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Thử lại"
+            android:visibility="gone" />
+    </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

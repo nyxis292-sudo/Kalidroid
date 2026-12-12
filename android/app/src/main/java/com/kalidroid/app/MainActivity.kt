@@ -263,6 +263,7 @@ class MainActivity : AppCompatActivity() {
             svc.state.collectLatest { st ->
                 if (!st.ready) {
                     setupOverlay.visibility = View.VISIBLE
+                    bottomNav.visibility = View.GONE
                     tabTerminal.visibility = View.GONE
                     tabDesktop.visibility = View.GONE
                     tabSystem.visibility = View.GONE
@@ -271,6 +272,7 @@ class MainActivity : AppCompatActivity() {
                     btnRetrySetup.visibility = if (st.error != null) View.VISIBLE else View.GONE
                 } else {
                     setupOverlay.visibility = View.GONE
+                    bottomNav.visibility = View.VISIBLE
                     if (!terminalLoaded) {
                         terminalLoaded = true
                         terminalWebView.loadUrl("file:///android_asset/terminal/index.html")
