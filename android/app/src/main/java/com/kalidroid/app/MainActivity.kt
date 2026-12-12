@@ -11,23 +11,20 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.StatFs
 import android.view.View
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -35,27 +32,27 @@ class MainActivity : AppCompatActivity() {
 
     private var kaliService: KaliForegroundService? = null
     private var bound = false
-    private var currentTabId = R.id.nav_terminal
+    private var showDesktopMode = false
     private var terminalLoaded = false
+    private var desktopStarting = false
 
     private lateinit var setupOverlay: LinearLayout
     private lateinit var setupStatusText: TextView
     private lateinit var setupProgressBar: ProgressBar
     private lateinit var btnRetrySetup: Button
 
-    private lateinit var tabTerminal: LinearLayout
-    private lateinit var tabDesktop: LinearLayout
-    private lateinit var tabSystem: ScrollView
+    private lateinit var topBar: LinearLayout
+    private lateinit var btnModeTerminal: Button
+    private lateinit var btnModeDesktop: Button
+    private lateinit var btnTopAction: Button
 
+    private lateinit var tabTerminal: LinearLayout
+    private lateinit var tabDesktop: FrameLayout
     private lateinit var terminalWebView: WebView
     private lateinit var desktopWebView: WebView
-    private lateinit var desktopStatusLabel: TextView
-    private lateinit var btnDesktopAction: Button
-    private lateinit var btnDesktopReload: Button
     private lateinit var desktopInstallBanner: LinearLayout
+    private lateinit var desktopBannerText: TextView
     private lateinit var btnInstallDesktop: Button
-    private lateinit var systemInfoText: TextView
-    private lateinit var bottomNav: BottomNavigationView
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -81,19 +78,18 @@ class MainActivity : AppCompatActivity() {
         setupProgressBar = findViewById(R.id.setupProgressBar)
         btnRetrySetup = findViewById(R.id.btnRetrySetup)
 
+        topBar = findViewById(R.id.topBar)
+        btnModeTerminal = findViewById(R.id.btnModeTerminal)
+        btnModeDesktop = findViewById(R.id.btnModeDesktop)
+        btnTopAction = findViewById(R.id.btnTopAction)
+
         tabTerminal = findViewById(R.id.tabTerminal)
         tabDesktop = findViewById(R.id.tabDesktop)
-        tabSystem = findViewById(R.id.tabSystem)
-
         terminalWebView = findViewById(R.id.terminalWebView)
         desktopWebView = findViewById(R.id.desktopWebView)
-        desktopStatusLabel = findViewById(R.id.desktopStatusLabel)
-        btnDesktopAction = findViewById(R.id.btnDesktopAction)
-        btnDesktopReload = findViewById(R.id.btnDesktopReload)
         desktopInstallBanner = findViewById(R.id.desktopInstallBanner)
+        desktopBannerText = findViewById(R.id.desktopBannerText)
         btnInstallDesktop = findViewById(R.id.btnInstallDesktop)
-        systemInfoText = findViewById(R.id.systemInfoText)
-        bottomNav = findViewById(R.id.bottomNav)
 
         configureWebView(terminalWebView)
         configureWebView(desktopWebView)
@@ -139,15 +135,13 @@ class MainActivity : AppCompatActivity() {
             "^C" to "\u0003",
             "^D" to "\u0004",
             "^Z" to "\u001a",
-            "^L" to "\u000c",
             "↑" to "\u001b[A",
             "↓" to "\u001b[B",
             "←" to "\u001b[D",
             "→" to "\u001b[C",
-            "|" to "|",
             "/" to "/",
             "-" to "-",
-            "~" to "~"
+            "|" to "|"
         )
         for ((label, seq) in keys) {
             val btn = Button(this).apply {
@@ -156,105 +150,86 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor("#E2E8F0"))
                 setBackgroundColor(Color.parseColor("#1E293B"))
                 isAllCaps = false
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.MATCH_PARENT
                 ).apply {
                     marginEnd = 6
-                    topMargin = 4
-                    bottomMargin = 4
+                    topMargin = 3
+                    bottomMargin = 3
                 }
-                layoutParams = lp
-                setPadding(20, 0, 20, 0)
+                setPadding(18, 0, 18, 0)
                 minimumWidth = 0
                 minWidth = 0
-                setOnClickListener {
-                    kaliService?.sendTerminalCommand(seq)
-                }
+                setOnClickListener { kaliService?.sendTerminalCommand(seq) }
             }
             row.addView(btn)
         }
     }
 
     private fun setupListeners() {
-        bottomNav.setOnItemSelectedListener { item ->
-            currentTabId = item.itemId
-            showTab(currentTabId)
-            true
+        btnRetrySetup.setOnClickListener { kaliService?.resetRootfs() }
+
+        btnModeTerminal.setOnClickListener {
+            showDesktopMode = false
+            updateModeUi()
         }
 
-        btnRetrySetup.setOnClickListener {
-            kaliService?.resetRootfs()
+        btnModeDesktop.setOnClickListener {
+            showDesktopMode = true
+            kaliService?.refreshCapabilities()
+            updateModeUi()
+            ensureDesktopStartedIfInstalled()
+        }
+
+        btnTopAction.setOnClickListener {
+            val svc = kaliService ?: return@setOnClickListener
+            if (!showDesktopMode) {
+                svc.restartShell()
+            } else if (svc.isVncAlive()) {
+                svc.stopDesktop()
+                desktopWebView.loadUrl("about:blank")
+                showDesktopMode = false
+                updateModeUi()
+            } else {
+                ensureDesktopStartedIfInstalled()
+            }
         }
 
         btnInstallDesktop.setOnClickListener {
             kaliService?.sendTerminalCommand(
                 "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4 xfce4-terminal dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils && echo '=== DESKTOP READY ==='\n"
             )
-            bottomNav.selectedItemId = R.id.nav_terminal
-            Toast.makeText(this, "Đang cài đặt XFCE + noVNC trong Terminal...", Toast.LENGTH_LONG).show()
-        }
-
-        btnDesktopAction.setOnClickListener {
-            val svc = kaliService ?: return@setOnClickListener
-            if (svc.isVncAlive()) {
-                svc.stopDesktop()
-                desktopWebView.loadUrl("about:blank")
-            } else {
-                desktopStatusLabel.text = "Đang khởi động XFCE + noVNC..."
-                btnDesktopAction.isEnabled = false
-                svc.startDesktop { ok, msg ->
-                    runOnUiThread {
-                        btnDesktopAction.isEnabled = true
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                        if (ok) {
-                            desktopWebView.loadUrl("http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale")
-                        }
-                    }
-                }
-            }
-        }
-
-        btnDesktopReload.setOnClickListener {
-            kaliService?.refreshCapabilities()
-            if (kaliService?.isVncAlive() == true) {
-                desktopWebView.loadUrl("http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale")
-            }
-        }
-
-        findViewById<Button>(R.id.btnInstallCoreTools).setOnClickListener {
-            runInTerminalAndSwitch("apt-get update && apt-get install -y nmap python3 python3-pip git curl wget net-tools\n")
-        }
-
-        findViewById<Button>(R.id.btnInstallTop10).setOnClickListener {
-            runInTerminalAndSwitch("apt-get update && apt-get install -y kali-tools-top10\n")
-        }
-
-        findViewById<Button>(R.id.btnUpdateKali).setOnClickListener {
-            runInTerminalAndSwitch("apt-get update && apt-get upgrade -y\n")
-        }
-
-        findViewById<Button>(R.id.btnResetShell).setOnClickListener {
-            kaliService?.restartShell()
-            bottomNav.selectedItemId = R.id.nav_terminal
-        }
-
-        findViewById<Button>(R.id.btnResetRootfs).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Khởi tạo lại Kali Rootfs?")
-                .setMessage("Toàn bộ dữ liệu và gói đã cài bên trong Kali sẽ bị xóa và giải nén lại từ đầu.")
-                .setPositiveButton("Đồng ý") { _, _ ->
-                    terminalLoaded = false
-                    kaliService?.resetRootfs()
-                }
-                .setNegativeButton("Hủy", null)
-                .show()
+            showDesktopMode = false
+            updateModeUi()
+            Toast.makeText(this, "Đang cài XFCE Desktop trong Terminal...", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun runInTerminalAndSwitch(command: String) {
-        kaliService?.sendTerminalCommand(command)
-        bottomNav.selectedItemId = R.id.nav_terminal
+    private fun ensureDesktopStartedIfInstalled() {
+        val svc = kaliService ?: return
+        val st = svc.state.value
+        if (!st.desktopInstalled) return
+        if (svc.isVncAlive()) {
+            if (desktopWebView.url?.contains("kalidroid.html") != true) {
+                desktopWebView.loadUrl("http://localhost:6080/kalidroid.html")
+            }
+            return
+        }
+        if (desktopStarting) return
+        desktopStarting = true
+        btnTopAction.text = "Đang bật..."
+        svc.startDesktop { ok, msg ->
+            runOnUiThread {
+                desktopStarting = false
+                updateModeUi()
+                if (ok) {
+                    desktopWebView.loadUrl("http://localhost:6080/kalidroid.html")
+                } else {
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     private fun observeServiceState() {
@@ -263,69 +238,46 @@ class MainActivity : AppCompatActivity() {
             svc.state.collectLatest { st ->
                 if (!st.ready) {
                     setupOverlay.visibility = View.VISIBLE
-                    bottomNav.visibility = View.GONE
+                    topBar.visibility = View.GONE
                     tabTerminal.visibility = View.GONE
                     tabDesktop.visibility = View.GONE
-                    tabSystem.visibility = View.GONE
                     setupStatusText.text = st.statusText
                     setupProgressBar.progress = st.progress
                     btnRetrySetup.visibility = if (st.error != null) View.VISIBLE else View.GONE
                 } else {
                     setupOverlay.visibility = View.GONE
-                    bottomNav.visibility = View.VISIBLE
+                    topBar.visibility = View.VISIBLE
                     if (!terminalLoaded) {
                         terminalLoaded = true
                         terminalWebView.loadUrl("file:///android_asset/terminal/index.html")
                     }
-                    showTab(currentTabId)
-
-                    desktopInstallBanner.visibility = if (st.desktopInstalled) View.GONE else View.VISIBLE
-                    btnDesktopAction.visibility = if (st.desktopInstalled) View.VISIBLE else View.GONE
-                    if (st.vncRunning) {
-                        desktopStatusLabel.text = "XFCE Desktop: Đang chạy (127.0.0.1:6080)"
-                        btnDesktopAction.text = "Tắt Desktop"
-                    } else {
-                        desktopStatusLabel.text = "XFCE Desktop: Đang tắt"
-                        btnDesktopAction.text = "Bật Desktop"
-                    }
-                    updateSystemInfo(st)
+                    updateModeUi()
                 }
             }
         }
     }
 
-    private fun showTab(tabId: Int) {
-        if (kaliService?.state?.value?.ready != true) return
-        tabTerminal.visibility = if (tabId == R.id.nav_terminal) View.VISIBLE else View.GONE
-        tabDesktop.visibility = if (tabId == R.id.nav_desktop) View.VISIBLE else View.GONE
-        tabSystem.visibility = if (tabId == R.id.nav_system) View.VISIBLE else View.GONE
+    private fun updateModeUi() {
+        val st = kaliService?.state?.value ?: return
+        if (!st.ready) return
 
-        if (tabId == R.id.nav_desktop) {
-            kaliService?.refreshCapabilities()
-        } else if (tabId == R.id.nav_system) {
-            kaliService?.state?.value?.let { updateSystemInfo(it) }
-        }
-    }
+        tabTerminal.visibility = if (showDesktopMode) View.GONE else View.VISIBLE
+        tabDesktop.visibility = if (showDesktopMode) View.VISIBLE else View.GONE
 
-    private fun updateSystemInfo(st: KaliServiceState) {
-        val env = kaliService?.kaliEnv ?: return
-        val stat = StatFs(filesDir.absolutePath)
-        val freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
-        val totalGb = stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
-        val osRelease = runCatching {
-            java.io.File(env.rootDir, "etc/os-release").readLines()
-                .firstOrNull { it.startsWith("PRETTY_NAME=") }
-                ?.substringAfter("=")?.trim('"')
-        }.getOrNull() ?: "Kali GNU/Linux Rolling (ARM64)"
+        btnModeTerminal.setTextColor(Color.parseColor(if (!showDesktopMode) "#38BDF8" else "#94A3B8"))
+        btnModeDesktop.setTextColor(Color.parseColor(if (showDesktopMode) "#38BDF8" else "#94A3B8"))
 
-        systemInfoText.text = buildString {
-            appendLine("Hệ điều hành : $osRelease")
-            appendLine("Kiến trúc    : aarch64 (proot non-root)")
-            appendLine("Rootfs       : ${env.rootDir.absolutePath}")
-            appendLine("Dung lượng   : ${"%.1f".format(freeGb)} GB trống / ${"%.1f".format(totalGb)} GB")
-            appendLine("WebSocket PTY: ws://127.0.0.1:7681")
-            appendLine("Desktop VNC  : ${if (st.vncRunning) "Đang chạy (:5901 / :6080)" else "Đang tắt"}")
-            appendLine("XFCE/noVNC   : ${if (st.desktopInstalled) "Đã cài đặt" else "Chưa cài đặt"}")
+        if (!showDesktopMode) {
+            btnTopAction.text = "Reset"
+            btnTopAction.visibility = View.VISIBLE
+        } else {
+            desktopInstallBanner.visibility = if (st.desktopInstalled) View.GONE else View.VISIBLE
+            btnTopAction.visibility = if (st.desktopInstalled) View.VISIBLE else View.GONE
+            btnTopAction.text = when {
+                desktopStarting -> "Đang bật..."
+                st.vncRunning -> "Tắt Desktop"
+                else -> "Bật"
+            }
         }
     }
 

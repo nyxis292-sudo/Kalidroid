@@ -150,7 +150,7 @@ class KaliForegroundService : Service() {
         return vncOk && novncOk
     }
 
-    fun startDesktop(password: String = "kalidroid", geometry: String = "1280x720", onReady: (Boolean, String) -> Unit) {
+    fun startDesktop(geometry: String = "720x1280", onReady: (Boolean, String) -> Unit) {
         scope.launch {
             try {
                 stopDesktopInternal()
@@ -161,9 +161,6 @@ class KaliForegroundService : Service() {
                     mkdir -p /root/.config/tigervnc
                     rm -rf /root/.vnc
                     ln -sfn .config/tigervnc /root/.vnc
-                    printf '%s\n%s\n\n' '$password' '$password' | vncpasswd >/dev/null 2>&1 || \
-                    printf '%s\n' '$password' | vncpasswd -f > /root/.config/tigervnc/passwd
-                    chmod 600 /root/.config/tigervnc/passwd
                     cat > /root/.config/tigervnc/xstartup <<'XEOF'
 #!/bin/sh
 unset SESSION_MANAGER
@@ -177,6 +174,52 @@ fi
 exec startxfce4
 XEOF
                     chmod +x /root/.config/tigervnc/xstartup
+                    if [ -d /usr/share/novnc ]; then
+                        cat > /usr/share/novnc/kalidroid.html <<'HEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Kalidroid Desktop</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0a0e17; overflow: hidden; }
+  #screen { width: 100%; height: 100%; }
+  #msg { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(18,26,43,0.9); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font: 12px sans-serif; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="msg">Đang kết nối Desktop...</div>
+<div id="screen"></div>
+<script type="module">
+  import RFB from './core/rfb.js';
+  const msg = document.getElementById('msg');
+  const screen = document.getElementById('screen');
+  let rfb = null;
+  function connect() {
+    try {
+      const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
+      rfb = new RFB(screen, wsUrl);
+      rfb.scaleViewport = true;
+      rfb.resizeSession = true;
+      rfb.showDotCursor = true;
+      rfb.addEventListener('connect', () => { msg.style.display = 'none'; });
+      rfb.addEventListener('disconnect', () => {
+        msg.style.display = 'block';
+        msg.textContent = 'Đang kết nối lại...';
+        setTimeout(connect, 1500);
+      });
+    } catch (e) {
+      msg.style.display = 'block';
+      msg.textContent = 'Lỗi: ' + (e && e.message ? e.message : e);
+    }
+  }
+  connect();
+</script>
+</body>
+</html>
+HEOF
+                    fi
                     vncserver -kill :1 >/dev/null 2>&1 || true
                     rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true
                 """.trimIndent()
@@ -184,11 +227,10 @@ XEOF
                 runGuestSync(prepScript)
 
                 vncProcess = startGuestBackground(
-                    listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -depth 24 -localhost no -fg"),
+                    listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -depth 24 -localhost yes -SecurityTypes None -fg"),
                     File(kaliEnv.logDir, "vnc.log")
                 )
 
-                // Wait up to 12 seconds for TigerVNC pidfile
                 var waited = 0
                 while (waited < 24) {
                     val hasPid = File(kaliEnv.rootDir, "root/.config/tigervnc")
@@ -211,9 +253,9 @@ XEOF
                 )
                 if (alive) {
                     updateNotification("Kali Terminal + XFCE Desktop đang chạy")
-                    onReady(true, "Desktop XFCE đang chạy tại http://127.0.0.1:6080")
+                    onReady(true, "Desktop đã sẵn sàng")
                 } else {
-                    onReady(false, "Không khởi động được VNC/noVNC. Kiểm tra log trong ${kaliEnv.logDir.absolutePath}")
+                    onReady(false, "Không khởi động được Desktop")
                 }
             } catch (t: Throwable) {
                 onReady(false, t.message ?: "Lỗi khởi động Desktop")

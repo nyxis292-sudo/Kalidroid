@@ -5,17 +5,66 @@
     android:layout_height="match_parent"
     android:background="@color/kali_bg">
 
-    <!-- Tab 1: Terminal -->
+    <!-- Minimal top bar -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:background="@color/kali_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <Button
+            android:id="@+id/btnModeTerminal"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="Terminal"
+            android:textColor="@color/kali_accent"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnModeDesktop"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="Desktop"
+            android:textColor="@color/kali_muted" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <Button
+            android:id="@+id/btnTopAction"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minHeight="0dp"
+            android:text="Reset"
+            android:textColor="@color/kali_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Terminal view -->
     <LinearLayout
         android:id="@+id/tabTerminal"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:orientation="vertical"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomNav"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        app:layout_constraintTop_toBottomOf="@id/topBar">
 
         <WebView
             android:id="@+id/terminalWebView"
@@ -25,7 +74,7 @@
 
         <HorizontalScrollView
             android:layout_width="match_parent"
-            android:layout_height="40dp"
+            android:layout_height="38dp"
             android:background="@color/kali_surface"
             android:scrollbars="none">
 
@@ -39,196 +88,49 @@
         </HorizontalScrollView>
     </LinearLayout>
 
-    <!-- Tab 2: Desktop (XFCE / noVNC) -->
-    <LinearLayout
+    <!-- Desktop view -->
+    <FrameLayout
         android:id="@+id/tabDesktop"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:orientation="vertical"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomNav"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        app:layout_constraintTop_toBottomOf="@id/topBar">
 
-        <LinearLayout
+        <WebView
+            android:id="@+id/desktopWebView"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/kali_surface"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="8dp">
-
-            <TextView
-                android:id="@+id/desktopStatusLabel"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="XFCE Desktop: Đang tắt"
-                android:textColor="@color/kali_text"
-                android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/btnDesktopAction"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="12dp"
-                android:text="Bật Desktop"
-                android:textColor="@color/kali_accent"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnDesktopReload"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:minHeight="0dp"
-                android:text="Tải lại"
-                android:textColor="@color/kali_muted"
-                android:textSize="12sp" />
-        </LinearLayout>
+            android:layout_height="match_parent" />
 
         <LinearLayout
             android:id="@+id/desktopInstallBanner"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="#172033"
+            android:layout_height="match_parent"
+            android:background="@color/kali_bg"
+            android:gravity="center"
             android:orientation="vertical"
-            android:padding="16dp"
+            android:padding="28dp"
             android:visibility="gone">
 
             <TextView
+                android:id="@+id/desktopBannerText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:gravity="center"
                 android:text="Chưa cài giao diện Desktop XFCE"
-                android:textColor="@color/kali_accent"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Bản Kali nhúng gọn (~170MB) dùng CLI sẵn. Nhấn bên dưới để tự động cài đặt XFCE4 + TigerVNC + noVNC qua mạng (~600MB)."
-                android:textColor="@color/kali_muted"
-                android:textSize="13sp" />
+                android:textColor="@color/kali_text"
+                android:textSize="15sp" />
 
             <Button
                 android:id="@+id/btnInstallDesktop"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Cài đặt Desktop XFCE + noVNC" />
+                android:layout_marginTop="14dp"
+                android:text="Cài Desktop XFCE" />
         </LinearLayout>
-
-        <WebView
-            android:id="@+id/desktopWebView"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-    </LinearLayout>
-
-    <!-- Tab 3: System & Tools -->
-    <ScrollView
-        android:id="@+id/tabSystem"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:padding="16dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomNav"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Kalidroid — Hệ thống &amp; Công cụ"
-                android:textColor="@color/kali_accent"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/systemInfoText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="@color/kali_surface"
-                android:fontFamily="monospace"
-                android:padding="12dp"
-                android:text="Đang tải thông tin..."
-                android:textColor="@color/kali_text"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:text="Cài nhanh công cụ Kali (chạy trong Terminal)"
-                android:textColor="@color/kali_text"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnInstallCoreTools"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Cài Nmap + Python3 + Git + Curl + Net-tools" />
-
-            <Button
-                android:id="@+id/btnInstallTop10"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Cài bộ Kali Top 10 (kali-tools-top10)" />
-
-            <Button
-                android:id="@+id/btnUpdateKali"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Cập nhật hệ thống (apt update &amp;&amp; upgrade)" />
-
-            <Button
-                android:id="@+id/btnResetShell"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:text="Khởi động lại Terminal Shell" />
-
-            <Button
-                android:id="@+id/btnResetRootfs"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Khởi tạo lại Kali Rootfs (Xóa &amp; Giải nén lại)"
-                android:textColor="#F87171" />
-        </LinearLayout>
-    </ScrollView>
-
-    <com.google.android.material.bottomnavigation.BottomNavigationView
-        android:id="@+id/bottomNav"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:background="@color/kali_surface"
-        android:visibility="gone"
-        app:itemIconTint="@color/kali_accent"
-        app:itemTextColor="@color/kali_text"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:menu="@menu/bottom_nav_menu" />
+    </FrameLayout>
 
     <!-- Setup overlay during first-launch extraction -->
     <LinearLayout
@@ -246,16 +148,16 @@
         app:layout_constraintTop_toTopOf="parent">
 
         <ImageView
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
             android:contentDescription="Kalidroid"
             android:src="@drawable/ic_kali_terminal" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Kalidroid — Kali Linux ARM64"
+            android:layout_marginTop="14dp"
+            android:text="Kalidroid"
             android:textColor="@color/kali_accent"
             android:textSize="20sp"
             android:textStyle="bold" />
@@ -268,7 +170,7 @@
             android:gravity="center"
             android:maxLines="12"
             android:scrollbars="vertical"
-            android:text="Đang chuẩn bị môi trường Kali Linux thật..."
+            android:text="Đang chuẩn bị Kali Linux..."
             android:textColor="@color/kali_text"
             android:textIsSelectable="true"
             android:textSize="13sp" />
@@ -278,7 +180,7 @@
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="16dp"
             android:max="100"
             android:progress="5" />
 
