@@ -1,0 +1,15 @@
+# Downloaded rootfs archives & extracted Linux filesystem
+cache/
+rootfs/
+kali-arm64/
+*.tar.xz
+*.tar.gz
+SHA256SUMS
+
+# Runtime state, logs & secrets
+*.log
+*.pid
+.env
+.kalidroid/
+proc_binds/
+shm/
