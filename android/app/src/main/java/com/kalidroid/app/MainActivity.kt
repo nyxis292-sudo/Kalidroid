@@ -93,6 +93,8 @@ class MainActivity : AppCompatActivity() {
 
         configureWebView(terminalWebView)
         configureWebView(desktopWebView)
+        terminalWebView.setBackgroundColor(Color.BLACK)
+        desktopWebView.setBackgroundColor(Color.BLACK)
         buildExtraKeysBar()
         setupListeners()
         requestStorageIfNeeded()
@@ -148,7 +150,7 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 textSize = 11f
                 setTextColor(Color.parseColor("#E2E8F0"))
-                setBackgroundColor(Color.parseColor("#1E293B"))
+                setBackgroundColor(Color.parseColor("#0D0D0D"))
                 isAllCaps = false
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -198,11 +200,11 @@ class MainActivity : AppCompatActivity() {
 
         btnInstallDesktop.setOnClickListener {
             kaliService?.sendTerminalCommand(
-                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4 xfce4-terminal dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils && echo '=== DESKTOP READY ==='\n"
+                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal xfce4-whiskermenu-plugin dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils && rm -rf /root/.config/xfce4 && ([ -d /etc/skel/.config/xfce4 ] && cp -a /etc/skel/.config/xfce4 /root/.config/xfce4 && touch /root/.config/xfce4/.kalidroid_kali_theme || true) && echo '=== KALI DESKTOP READY ==='\n"
             )
             showDesktopMode = false
             updateModeUi()
-            Toast.makeText(this, "Đang cài XFCE Desktop trong Terminal...", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Đang cài Kali Desktop trong Terminal...", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -241,9 +243,13 @@ class MainActivity : AppCompatActivity() {
                     topBar.visibility = View.GONE
                     tabTerminal.visibility = View.GONE
                     tabDesktop.visibility = View.GONE
-                    setupStatusText.text = st.statusText
-                    setupProgressBar.progress = st.progress
-                    btnRetrySetup.visibility = if (st.error != null) View.VISIBLE else View.GONE
+                    val hasError = st.error != null
+                    setupProgressBar.visibility = if (hasError) View.GONE else View.VISIBLE
+                    setupStatusText.visibility = if (hasError) View.VISIBLE else View.GONE
+                    btnRetrySetup.visibility = if (hasError) View.VISIBLE else View.GONE
+                    if (hasError) {
+                        setupStatusText.text = st.statusText
+                    }
                 } else {
                     setupOverlay.visibility = View.GONE
                     topBar.visibility = View.VISIBLE

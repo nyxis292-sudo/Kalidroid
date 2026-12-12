@@ -39,6 +39,7 @@ class KaliEnv(private val context: Context) {
     fun hasDesktopPackages(): Boolean {
         return (guestPathExists("usr/bin/tigervncserver") || guestPathExists("usr/bin/vncserver")) &&
             guestPathExists("usr/bin/startxfce4") &&
+            guestPathExists("usr/share/themes/Kali-Dark") &&
             File(rootDir, "usr/share/novnc/vnc.html").exists()
     }
 

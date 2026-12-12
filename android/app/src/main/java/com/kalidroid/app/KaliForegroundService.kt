@@ -150,7 +150,7 @@ class KaliForegroundService : Service() {
         return vncOk && novncOk
     }
 
-    fun startDesktop(geometry: String = "720x1280", onReady: (Boolean, String) -> Unit) {
+    fun startDesktop(geometry: String = "1920x1080", dpi: Int = 144, onReady: (Boolean, String) -> Unit) {
         scope.launch {
             try {
                 stopDesktopInternal()
@@ -161,6 +161,11 @@ class KaliForegroundService : Service() {
                     mkdir -p /root/.config/tigervnc
                     rm -rf /root/.vnc
                     ln -sfn .config/tigervnc /root/.vnc
+                    if [ -d /etc/skel/.config/xfce4 ] && [ ! -f /root/.config/xfce4/.kalidroid_kali_theme ]; then
+                        rm -rf /root/.config/xfce4
+                        cp -a /etc/skel/.config/xfce4 /root/.config/xfce4
+                        touch /root/.config/xfce4/.kalidroid_kali_theme
+                    fi
                     cat > /root/.config/tigervnc/xstartup <<'XEOF'
 #!/bin/sh
 unset SESSION_MANAGER
@@ -183,13 +188,13 @@ XEOF
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Kalidroid Desktop</title>
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0a0e17; overflow: hidden; }
-  #screen { width: 100%; height: 100%; }
-  #msg { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(18,26,43,0.9); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font: 12px sans-serif; z-index: 10; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
+  #screen { width: 100%; height: 100%; background: #000000; }
+  #msg { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.85); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font: 12px sans-serif; z-index: 10; }
 </style>
 </head>
 <body>
-<div id="msg">Đang kết nối Desktop...</div>
+<div id="msg">Đang kết nối...</div>
 <div id="screen"></div>
 <script type="module">
   import RFB from './core/rfb.js';
@@ -201,7 +206,7 @@ XEOF
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       rfb = new RFB(screen, wsUrl);
       rfb.scaleViewport = true;
-      rfb.resizeSession = true;
+      rfb.resizeSession = false;
       rfb.showDotCursor = true;
       rfb.addEventListener('connect', () => { msg.style.display = 'none'; });
       rfb.addEventListener('disconnect', () => {
@@ -227,7 +232,7 @@ HEOF
                 runGuestSync(prepScript)
 
                 vncProcess = startGuestBackground(
-                    listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -depth 24 -localhost yes -SecurityTypes None -fg"),
+                    listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -fg"),
                     File(kaliEnv.logDir, "vnc.log")
                 )
 
