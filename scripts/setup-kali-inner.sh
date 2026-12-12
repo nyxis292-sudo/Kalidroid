@@ -33,6 +33,20 @@ EOF
 # Ensure groups for Android/Termux sockets if needed
 groupadd -g 3003 inet 2>/dev/null || true
 
+# Help glycin / gdk-pixbuf detect that user-namespace sandboxing is unavailable in proot
+if [ -x /usr/bin/bwrap ] && [ ! -e /usr/local/bin/bwrap ]; then
+    mkdir -p /usr/local/bin
+    cat > /usr/local/bin/bwrap <<'EOF'
+#!/bin/sh
+if [ ! -r /proc/sys/kernel/overflowuid ]; then
+    echo "bwrap: No permissions to create a new namespace" >&2
+    exit 1
+fi
+exec /usr/bin/bwrap "$@"
+EOF
+    chmod 755 /usr/local/bin/bwrap
+fi
+
 if [ "$INSTALL_DESKTOP" -eq 1 ]; then
     echo "[kalidroid-inner] Updating apt package index..."
     apt-get update -y

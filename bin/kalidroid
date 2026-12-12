@@ -159,10 +159,31 @@ run_in_kali() {
     fi
 }
 
+kill_pidfile() {
+    local pidfile="$1"
+    if [ -f "$pidfile" ]; then
+        local pid
+        pid="$(cat "$pidfile" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+            local i=0
+            while [ $i -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+                sleep 0.2
+                i=$((i + 1))
+            done
+            kill -9 -- -"$pid" 2>/dev/null || kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -f "$pidfile"
+    fi
+}
+
 vnc_start() {
     require_installed
     ensure_runtime_dirs
     local password="${KALIDROID_VNC_PASSWORD:-kalidroid}"
+
+    kill_pidfile "$KALIDROID_STATE/novnc.pid"
+    kill_pidfile "$KALIDROID_STATE/vnc_proot.pid"
 
     run_in_kali root /bin/bash -c "
         set -e
@@ -191,12 +212,8 @@ exec startxfce4
 XEOF
         chmod +x /root/.config/tigervnc/xstartup
         vncserver -kill '$VNC_DISPLAY' >/dev/null 2>&1 || true
-        rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true
+        rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*'${VNC_DISPLAY}'.pid || true
     "
-
-    if [ -f "$KALIDROID_STATE/vnc_proot.pid" ] && kill -0 "$(cat "$KALIDROID_STATE/vnc_proot.pid")" 2>/dev/null; then
-        kill "$(cat "$KALIDROID_STATE/vnc_proot.pid")" 2>/dev/null || true
-    fi
 
     build_proot_args root
     unset LD_PRELOAD
@@ -218,9 +235,6 @@ XEOF
 
     # Start noVNC / websockify bridge in background if available
     if [ -d "$KALIDROID_ROOT/usr/share/novnc" ]; then
-        if [ -f "$KALIDROID_STATE/novnc.pid" ] && kill -0 "$(cat "$KALIDROID_STATE/novnc.pid")" 2>/dev/null; then
-            kill "$(cat "$KALIDROID_STATE/novnc.pid")" 2>/dev/null || true
-        fi
         build_proot_args root
         unset LD_PRELOAD
         setsid proot "${PROOT_ARGS[@]}" \
@@ -228,6 +242,7 @@ XEOF
             websockify --web=/usr/share/novnc "$NOVNC_PORT" "127.0.0.1:$VNC_PORT" \
             </dev/null > "$KALIDROID_LOG/novnc.log" 2>&1 &
         echo $! > "$KALIDROID_STATE/novnc.pid"
+        sleep 1
         info "VNC server running on 127.0.0.1:$VNC_PORT (display $VNC_DISPLAY)"
         info "noVNC web desktop: http://127.0.0.1:$NOVNC_PORT/vnc.html (password: $password)"
     else
@@ -238,15 +253,9 @@ XEOF
 
 vnc_stop() {
     require_installed
-    if [ -f "$KALIDROID_STATE/novnc.pid" ]; then
-        kill "$(cat "$KALIDROID_STATE/novnc.pid")" 2>/dev/null || true
-        rm -f "$KALIDROID_STATE/novnc.pid"
-    fi
-    run_in_kali root /bin/bash -c "vncserver -kill '$VNC_DISPLAY' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 || true"
-    if [ -f "$KALIDROID_STATE/vnc_proot.pid" ]; then
-        kill "$(cat "$KALIDROID_STATE/vnc_proot.pid")" 2>/dev/null || true
-        rm -f "$KALIDROID_STATE/vnc_proot.pid"
-    fi
+    kill_pidfile "$KALIDROID_STATE/novnc.pid"
+    run_in_kali root /bin/bash -c "vncserver -kill '$VNC_DISPLAY' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*'${VNC_DISPLAY}'.pid || true"
+    kill_pidfile "$KALIDROID_STATE/vnc_proot.pid"
     info "VNC and noVNC stopped."
 }
 
@@ -256,9 +265,14 @@ vnc_status() {
         novnc_running="running (pid $(cat "$KALIDROID_STATE/novnc.pid"), port $NOVNC_PORT)"
     fi
     local vnc_running="stopped"
-    if ls "$KALIDROID_ROOT/root/.config/tigervnc/"*"$VNC_DISPLAY.pid" >/dev/null 2>&1 || \
-       ls "$KALIDROID_ROOT/root/.vnc/"*"$VNC_DISPLAY.pid" >/dev/null 2>&1; then
+    if [ -f "$KALIDROID_STATE/vnc_proot.pid" ] && kill -0 "$(cat "$KALIDROID_STATE/vnc_proot.pid")" 2>/dev/null; then
         vnc_running="running (display $VNC_DISPLAY, port $VNC_PORT)"
+    else
+        local vpidfile
+        vpidfile="$(ls "$KALIDROID_ROOT/root/.config/tigervnc/"*"$VNC_DISPLAY.pid" 2>/dev/null | head -n 1 || true)"
+        if [ -n "$vpidfile" ] && kill -0 "$(cat "$vpidfile" 2>/dev/null || echo 0)" 2>/dev/null; then
+            vnc_running="running (display $VNC_DISPLAY, port $VNC_PORT)"
+        fi
     fi
     printf 'VNC:   %s\nnoVNC: %s\n' "$vnc_running" "$novnc_running"
 }
@@ -279,10 +293,7 @@ web_start() {
 }
 
 web_stop() {
-    if [ -f "$KALIDROID_STATE/ttyd.pid" ]; then
-        kill "$(cat "$KALIDROID_STATE/ttyd.pid")" 2>/dev/null || true
-        rm -f "$KALIDROID_STATE/ttyd.pid"
-    fi
+    kill_pidfile "$KALIDROID_STATE/ttyd.pid"
     info "Kali Web Terminal stopped."
 }
 
