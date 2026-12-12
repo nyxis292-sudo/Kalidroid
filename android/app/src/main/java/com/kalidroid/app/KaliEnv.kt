@@ -31,10 +31,15 @@ class KaliEnv(private val context: Context) {
         return File(rootDir, ".kalidroid_extracted").exists() && File(rootDir, "etc").isDirectory
     }
 
+    private fun guestPathExists(relPath: String): Boolean {
+        val f = File(rootDir, relPath)
+        return f.exists() || runCatching { Os.lstat(f.absolutePath) }.isSuccess
+    }
+
     fun hasDesktopPackages(): Boolean {
-        return File(rootDir, "usr/bin/vncserver").exists() &&
-            File(rootDir, "usr/bin/startxfce4").exists() &&
-            File(rootDir, "usr/share/novnc").isDirectory
+        return (guestPathExists("usr/bin/tigervncserver") || guestPathExists("usr/bin/vncserver")) &&
+            guestPathExists("usr/bin/startxfce4") &&
+            File(rootDir, "usr/share/novnc/vnc.html").exists()
     }
 
     fun ensureRuntimeDirs() {
