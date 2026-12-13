@@ -38,7 +38,7 @@ class KaliForegroundService : Service() {
         private set
 
     private var vncProcess: Process? = null
-    private var novncProcess: Process? = null
+    private var vncProxy: VncWebSocketProxy? = null
 
     @Volatile
     private var bootRunning = false
@@ -119,9 +119,8 @@ class KaliForegroundService : Service() {
 
                 startDesktopInternal(geometry, dpi)
                 if (!isVncAlive()) {
-                    val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(6).joinToString("\n") }.getOrDefault("")
-                    val novncLog = runCatching { File(kaliEnv.logDir, "novnc.log").readText().lines().takeLast(6).joinToString("\n") }.getOrDefault("")
-                    throw IllegalStateException("VNC/noVNC không chạy được:\n$vncLog\n$novncLog".trim())
+                    val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(8).joinToString("\n") }.getOrDefault("")
+                    throw IllegalStateException("VNC không chạy được:\n$vncLog".trim())
                 }
                 _state.value = DesktopState(ready = true, error = null)
                 startWatchdog()
@@ -162,7 +161,8 @@ class KaliForegroundService : Service() {
     }
 
     fun isVncAlive(): Boolean {
-        return vncProcess?.isAlive == true && novncProcess?.isAlive == true
+        if (vncProcess?.isAlive != true || vncProxy?.isRunning() != true) return false
+        return runCatching { java.net.Socket("127.0.0.1", 5901).use { true } }.getOrDefault(false)
     }
 
     private fun startDesktopInternal(geometry: String, dpi: Int) {
@@ -172,7 +172,11 @@ class KaliForegroundService : Service() {
         val prepScript = """
             set -e
             mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml /root/.config/autostart
-            for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop; do
+            for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop \
+                     nm-applet.desktop xiccd.desktop polkit-mate-authentication-agent-1.desktop \
+                     at-spi-dbus-bus.desktop blueman.desktop pulseaudio.desktop \
+                     gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop \
+                     print-applet.desktop update-notifier.desktop; do
                 printf '[Desktop Entry]\nHidden=true\n' > "/root/.config/autostart/${'$'}s"
             done
             rm -rf /root/.vnc
@@ -239,14 +243,7 @@ chmod 700 ${'$'}XDG_RUNTIME_DIR
 if command -v dbus-launch >/dev/null 2>&1; then
     eval ${'$'}(dbus-launch --sh-syntax)
 fi
-(
-  sleep 2
-  while true; do
-    xset s off -dpms s noblank >/dev/null 2>&1 || true
-    pkill -f xfce4-screensaver >/dev/null 2>&1 || true
-    sleep 20
-  done
-) &
+xset s off -dpms s noblank >/dev/null 2>&1 || true
 exec startxfce4
 XEOF
             chmod +x /root/.config/tigervnc/xstartup
@@ -482,45 +479,49 @@ HEOF
 
         runGuestSync(prepScript)
 
+        vncProxy = VncWebSocketProxy(
+            webRoot = File(kaliEnv.rootDir, "usr/share/novnc"),
+            listenPort = 6080,
+            vncHost = "127.0.0.1",
+            vncPort = 5901
+        ).apply { start() }
+
+        val launchCmd = """
+            rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid
+            Xtigervnc :1 -geometry $geometry -dpi $dpi -depth 24 -localhost -SecurityTypes None -AlwaysShared -rfbport 5901 &
+            VNC_PID=${'$'}!
+            sleep 1
+            export DISPLAY=:1
+            xset s off -dpms s noblank >/dev/null 2>&1 || true
+            /bin/sh /root/.config/tigervnc/xstartup &
+            wait ${'$'}VNC_PID
+        """.trimIndent()
+
         vncProcess = startGuestBackground(
-            listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -AlwaysShared -fg"),
+            listOf("/bin/bash", "-c", launchCmd),
             File(kaliEnv.logDir, "vnc.log")
         )
 
-        var waited = 0
-        while (waited < 24) {
-            val hasPid = File(kaliEnv.rootDir, "root/.config/tigervnc")
-                .listFiles()?.any { it.name.endsWith(":1.pid") } == true
-            if (hasPid) break
-            Thread.sleep(500)
-            waited++
-        }
-
-        novncProcess = startGuestBackground(
-            listOf("websockify", "--web=/usr/share/novnc", "6080", "127.0.0.1:5901"),
-            File(kaliEnv.logDir, "novnc.log")
-        )
-
-        // Wait up to 8s for port 6080 to listen
         var portWait = 0
-        while (portWait < 16) {
+        while (portWait < 24) {
             val listening = runCatching {
-                java.net.Socket("127.0.0.1", 6080).use { true }
+                java.net.Socket("127.0.0.1", 5901).use { true }
             }.getOrDefault(false)
             if (listening) break
+            if (vncProcess?.isAlive != true) break
             Thread.sleep(500)
             portWait++
         }
     }
 
     private fun stopDesktopInternal() {
-        runCatching { novncProcess?.destroyForcibly() }
-        novncProcess = null
-        runCatching {
-            runGuestSync("vncserver -kill :1 >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true")
-        }
+        runCatching { vncProxy?.stop() }
+        vncProxy = null
         runCatching { vncProcess?.destroyForcibly() }
         vncProcess = null
+        runCatching {
+            runGuestSync("pkill -9 -f '[X]tigervnc :1' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true")
+        }
     }
 
     private fun runGuestSync(bashCommand: String, logFile: File? = null): Pair<Int, String> {
