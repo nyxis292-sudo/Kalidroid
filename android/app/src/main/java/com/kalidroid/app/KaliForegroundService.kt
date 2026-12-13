@@ -21,7 +21,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 data class DesktopState(
-    val ready: Boolean = false
+    val ready: Boolean = false,
+    val error: String? = null
 )
 
 class KaliForegroundService : Service() {
@@ -40,7 +41,7 @@ class KaliForegroundService : Service() {
     private var novncProcess: Process? = null
 
     @Volatile
-    private var startedOnce = false
+    private var bootRunning = false
 
     private val _state = MutableStateFlow(DesktopState(ready = false))
     val state: StateFlow<DesktopState> = _state
@@ -70,11 +71,13 @@ class KaliForegroundService : Service() {
 
     @Synchronized
     fun startAll(geometry: String, dpi: Int = 72) {
-        if (startedOnce && isVncAlive()) {
-            _state.value = DesktopState(ready = true)
+        if (isVncAlive()) {
+            _state.value = DesktopState(ready = true, error = null)
             return
         }
-        startedOnce = true
+        if (bootRunning) return
+        bootRunning = true
+        _state.value = DesktopState(ready = false, error = null)
 
         scope.launch {
             try {
@@ -89,24 +92,36 @@ class KaliForegroundService : Service() {
                     val installCmd = """
                         export DEBIAN_FRONTEND=noninteractive
                         rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock
-                        dpkg --configure -a || true
+                        dpkg --force-confdef --force-confold --configure -a || true
                         apt-get update -y
-                        apt-get install -y kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils
+                        apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal \
+                            xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin \
+                            xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common \
+                            novnc websockify x11-xserver-utils
                     """.trimIndent()
-                    val rc = runGuestSync(installCmd)
-                    if (rc != 0) {
-                        File(kaliEnv.logDir, "install_desktop.log").writeText("apt install failed rc=$rc\n")
+                    val (rc, out) = runGuestSync(installCmd, File(kaliEnv.logDir, "install_desktop.log"))
+                    if (rc != 0 || !kaliEnv.hasDesktopPackages()) {
+                        val tail = out.lines().takeLast(8).joinToString("\n")
+                        throw IllegalStateException("Cài Desktop thất bại (exit=$rc):\n$tail")
                     }
                 }
 
                 startDesktopInternal(geometry, dpi)
-                _state.value = DesktopState(ready = isVncAlive())
+                if (!isVncAlive()) {
+                    val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(6).joinToString("\n") }.getOrDefault("")
+                    val novncLog = runCatching { File(kaliEnv.logDir, "novnc.log").readText().lines().takeLast(6).joinToString("\n") }.getOrDefault("")
+                    throw IllegalStateException("VNC/noVNC không chạy được:\n$vncLog\n$novncLog".trim())
+                }
+                _state.value = DesktopState(ready = true, error = null)
             } catch (t: Throwable) {
                 runCatching {
                     kaliEnv.ensureRuntimeDirs()
                     File(kaliEnv.logDir, "boot_error.log").writeText(t.stackTraceToString())
                 }
-                _state.value = DesktopState(ready = false)
+                _state.value = DesktopState(ready = false, error = t.message ?: t.javaClass.simpleName)
+            } finally {
+                bootRunning = false
             }
         }
     }
@@ -436,7 +451,17 @@ HEOF
             listOf("websockify", "--web=/usr/share/novnc", "6080", "127.0.0.1:5901"),
             File(kaliEnv.logDir, "novnc.log")
         )
-        Thread.sleep(800)
+
+        // Wait up to 8s for port 6080 to listen
+        var portWait = 0
+        while (portWait < 16) {
+            val listening = runCatching {
+                java.net.Socket("127.0.0.1", 6080).use { true }
+            }.getOrDefault(false)
+            if (listening) break
+            Thread.sleep(500)
+            portWait++
+        }
     }
 
     private fun stopDesktopInternal() {
@@ -449,14 +474,19 @@ HEOF
         vncProcess = null
     }
 
-    private fun runGuestSync(bashCommand: String): Int {
+    private fun runGuestSync(bashCommand: String, logFile: File? = null): Pair<Int, String> {
         val args = kaliEnv.buildProotShellArgs(listOf("/bin/bash", "-c", bashCommand))
         val pb = ProcessBuilder(*args)
         applyHostEnv(pb)
         pb.redirectErrorStream(true)
         val p = pb.start()
-        p.inputStream.bufferedReader().readText()
-        return p.waitFor()
+        runCatching { p.outputStream.close() }
+        val text = p.inputStream.bufferedReader().readText()
+        if (logFile != null) {
+            runCatching { logFile.writeText(text) }
+        }
+        val rc = p.waitFor()
+        return rc to text
     }
 
     private fun startGuestBackground(guestCmd: List<String>, logFile: File): Process {

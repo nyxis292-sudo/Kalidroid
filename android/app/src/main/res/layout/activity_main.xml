@@ -10,19 +10,33 @@
         android:layout_height="match_parent"
         android:background="#000000" />
 
-    <FrameLayout
+    <LinearLayout
         android:id="@+id/loadingOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#000000"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
         android:visibility="visible">
 
         <ProgressBar
+            android:id="@+id/loadingSpinner"
             android:layout_width="44dp"
             android:layout_height="44dp"
-            android:layout_gravity="center"
             android:indeterminate="true"
             android:indeterminateTint="@color/kali_accent" />
-    </FrameLayout>
+
+        <TextView
+            android:id="@+id/loadingErrorText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:maxLines="8"
+            android:textColor="#F87171"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </LinearLayout>
 
 </FrameLayout>

@@ -2,13 +2,13 @@ package com.kalidroid.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -20,7 +20,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -39,7 +41,9 @@ class MainActivity : AppCompatActivity() {
     private var desktopLoaded = false
 
     private lateinit var desktopWebView: WebView
-    private lateinit var loadingOverlay: FrameLayout
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingSpinner: ProgressBar
+    private lateinit var loadingErrorText: TextView
 
     inner class AndroidBridge {
         @JavascriptInterface
@@ -75,6 +79,8 @@ class MainActivity : AppCompatActivity() {
 
         desktopWebView = findViewById(R.id.desktopWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
+        loadingSpinner = findViewById(R.id.loadingSpinner)
+        loadingErrorText = findViewById(R.id.loadingErrorText)
 
         desktopWebView.setBackgroundColor(Color.BLACK)
         desktopWebView.settings.apply {
@@ -140,6 +146,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     loadingOverlay.visibility = View.VISIBLE
+                    if (st.error != null) {
+                        loadingSpinner.visibility = View.GONE
+                        loadingErrorText.visibility = View.VISIBLE
+                        loadingErrorText.text = st.error
+                    } else {
+                        loadingSpinner.visibility = View.VISIBLE
+                        loadingErrorText.visibility = View.GONE
+                    }
                 }
             }
         }
@@ -160,6 +174,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isDefaultHomeLauncher(): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    @Suppress("DEPRECATION")
     private fun requestRequiredPermissions() {
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
             val perms = arrayOf(
@@ -174,15 +195,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val prefs = getSharedPreferences("kalidroid_prefs", Context.MODE_PRIVATE)
-        if (!Settings.canDrawOverlays(this) && !prefs.getBoolean("asked_overlay", false)) {
-            prefs.edit().putBoolean("asked_overlay", true).apply()
+        if (!isDefaultHomeLauncher() && !prefs.getBoolean("asked_home", false)) {
+            prefs.edit().putBoolean("asked_home", true).apply()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = getSystemService(RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                    runCatching {
+                        startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_HOME), 200)
+                        return
+                    }
+                }
+            }
             runCatching {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                )
+                startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
             }
         }
     }
