@@ -69,7 +69,7 @@ class KaliForegroundService : Service() {
     }
 
     @Synchronized
-    fun startAll(geometry: String, dpi: Int = 96) {
+    fun startAll(geometry: String, dpi: Int = 72) {
         if (startedOnce && isVncAlive()) {
             _state.value = DesktopState(ready = true)
             return
@@ -198,22 +198,209 @@ XEOF
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Kalidroid</title>
 <style>
-  html, body, #screen { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
+  html, body, #screen { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; touch-action: none; }
+  #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; }
 </style>
 </head>
 <body>
+<input id="kbd" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
 <div id="screen"></div>
 <script type="module">
   import RFB from './core/rfb.js';
   const screen = document.getElementById('screen');
+  const kbd = document.getElementById('kbd');
   let rfb = null;
+  let curX = 200;
+  let curY = 200;
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function canvasRect() {
+    const c = rfb && rfb._canvas;
+    return c ? c.getBoundingClientRect() : screen.getBoundingClientRect();
+  }
+
+  function moveCursor(nx, ny) {
+    if (!rfb || !rfb._canvas) return;
+    const r = canvasRect();
+    curX = clamp(nx, 0, Math.max(1, r.width - 1));
+    curY = clamp(ny, 0, Math.max(1, r.height - 1));
+    rfb._handleMouseMove(curX, curY);
+    if (rfb._cursor) {
+      rfb._cursor.move(r.left + curX, r.top + curY);
+    }
+  }
+
+  function sendButton(mask) {
+    if (!rfb || !rfb._canvas) return;
+    rfb._handleMouseButton(curX, curY, mask);
+  }
+
+  function isTextCursor() {
+    const img = rfb && rfb._cursorImage;
+    if (!img || !img.rgbaPixels || !img.w || !img.h) return false;
+    let minX = img.w, maxX = -1, minY = img.h, maxY = -1;
+    const px = img.rgbaPixels;
+    for (let y = 0; y < img.h; y++) {
+      for (let x = 0; x < img.w; x++) {
+        if (px[(y * img.w + x) * 4 + 3] > 32) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX) return false;
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const hoty = img.hoty || 0;
+    return bw <= 16 && bh >= 12 && hoty >= minY + 4 && hoty <= maxY - 4;
+  }
+
+  function checkAndOpenKeyboard() {
+    if (isTextCursor()) {
+      kbd.focus();
+      if (window.AndroidBridge && window.AndroidBridge.showKeyboard) {
+        window.AndroidBridge.showKeyboard();
+      }
+    }
+  }
+
+  // Relative touchpad + tap=right-click + hold=left-click/drag
+  let downX = 0, downY = 0, lastX = 0, lastY = 0;
+  let moved = false, holdingLeft = false, holdTimer = null;
+  let twoFingerLastY = 0, scrollAcc = 0;
+
+  screen.addEventListener('touchstart', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    if (!rfb) return;
+    if (ev.touches.length === 2) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+      if (holdingLeft) { sendButton(0); holdingLeft = false; }
+      twoFingerLastY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
+      scrollAcc = 0;
+      moved = true;
+      return;
+    }
+    if (ev.touches.length !== 1) return;
+    const t = ev.touches[0];
+    downX = lastX = t.clientX;
+    downY = lastY = t.clientY;
+    moved = false;
+    holdingLeft = false;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => {
+      if (!moved) {
+        holdingLeft = true;
+        sendButton(1);
+      }
+    }, 260);
+  }, { capture: true, passive: false });
+
+  screen.addEventListener('touchmove', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    if (!rfb) return;
+    if (ev.touches.length === 2) {
+      const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
+      scrollAcc += midY - twoFingerLastY;
+      twoFingerLastY = midY;
+      if (Math.abs(scrollAcc) >= 24) {
+        const bit = scrollAcc < 0 ? 16 : 8;
+        sendButton(bit);
+        sendButton(0);
+        scrollAcc = 0;
+      }
+      return;
+    }
+    if (ev.touches.length !== 1) return;
+    const t = ev.touches[0];
+    const dx = t.clientX - lastX;
+    const dy = t.clientY - lastY;
+    lastX = t.clientX;
+    lastY = t.clientY;
+    if (!moved && Math.hypot(t.clientX - downX, t.clientY - downY) > 8) {
+      moved = true;
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    moveCursor(curX + dx * 1.4, curY + dy * 1.4);
+  }, { capture: true, passive: false });
+
+  screen.addEventListener('touchend', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    clearTimeout(holdTimer);
+    holdTimer = null;
+    if (!rfb) return;
+    if (ev.touches.length > 0) return;
+    if (holdingLeft) {
+      sendButton(0);
+      holdingLeft = false;
+      setTimeout(checkAndOpenKeyboard, 140);
+      setTimeout(checkAndOpenKeyboard, 320);
+    } else if (!moved) {
+      sendButton(4);
+      setTimeout(() => sendButton(0), 40);
+    }
+  }, { capture: true, passive: false });
+
+  screen.addEventListener('touchcancel', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    clearTimeout(holdTimer);
+    holdTimer = null;
+    if (holdingLeft) {
+      sendButton(0);
+      holdingLeft = false;
+    }
+  }, { capture: true, passive: false });
+
+  function charToKeysym(ch) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0x20 && cp <= 0x7e) return cp;
+    return 0x01000000 | cp;
+  }
+
+  kbd.addEventListener('input', () => {
+    if (!rfb || !kbd.value) return;
+    for (const ch of kbd.value) {
+      rfb.sendKey(charToKeysym(ch));
+    }
+    kbd.value = '';
+  });
+
+  kbd.addEventListener('keydown', (ev) => {
+    if (!rfb) return;
+    const map = {
+      Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+      Delete: 0xffff, Home: 0xff50, Left: 0xff51, ArrowLeft: 0xff51,
+      Up: 0xff52, ArrowUp: 0xff52, Right: 0xff53, ArrowRight: 0xff53,
+      Down: 0xff54, ArrowDown: 0xff54, End: 0xff57
+    };
+    if (map[ev.key]) {
+      ev.preventDefault();
+      rfb.sendKey(map[ev.key]);
+    }
+  });
+
   function connect() {
     try {
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       rfb = new RFB(screen, wsUrl);
       rfb.scaleViewport = true;
-      rfb.resizeSession = true;
+      rfb.resizeSession = false;
       rfb.showDotCursor = true;
+      rfb.addEventListener('connect', () => {
+        const r = canvasRect();
+        moveCursor(r.width / 2, r.height / 2);
+      });
       rfb.addEventListener('disconnect', () => setTimeout(connect, 1200));
     } catch (_) {
       setTimeout(connect, 1200);
