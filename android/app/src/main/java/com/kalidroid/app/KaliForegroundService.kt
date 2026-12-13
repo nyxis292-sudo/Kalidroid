@@ -150,7 +150,12 @@ class KaliForegroundService : Service() {
         return vncOk && novncOk
     }
 
-    fun startDesktop(geometry: String = "1920x1080", dpi: Int = 144, onReady: (Boolean, String) -> Unit) {
+    fun startDesktop(
+        geometry: String = "720x1560",
+        dpi: Int = 96,
+        autoResize: Boolean = true,
+        onReady: (Boolean, String) -> Unit
+    ) {
         scope.launch {
             try {
                 stopDesktopInternal()
@@ -158,13 +163,60 @@ class KaliForegroundService : Service() {
 
                 val prepScript = """
                     set -e
-                    mkdir -p /root/.config/tigervnc
+                    mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml
                     rm -rf /root/.vnc
                     ln -sfn .config/tigervnc /root/.vnc
                     if [ -d /etc/skel/.config/xfce4 ] && [ ! -f /root/.config/xfce4/.kalidroid_kali_theme ]; then
                         rm -rf /root/.config/xfce4
                         cp -a /etc/skel/.config/xfce4 /root/.config/xfce4
+                        mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
                         touch /root/.config/xfce4/.kalidroid_kali_theme
+                    fi
+                    if [ ! -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
+                        cp /etc/xdg/xfce4/panel/default.xml /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+                    fi
+                    if command -v python3 >/dev/null 2>&1 && [ -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ]; then
+                        python3 - <<'PY'
+import glob, os, xml.etree.ElementTree as ET
+panel_xml = "/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+builtins = {"separator","showdesktop","directorymenu","launcher","pager","tasklist","systray","clock","actions","windowmenu"}
+installed = set(builtins)
+for p in glob.glob("/usr/share/xfce4/panel/plugins/*.desktop"):
+    installed.add(os.path.basename(p)[:-8])
+for p in glob.glob("/usr/lib/*/xfce4/panel/plugins/*.so"):
+    n = os.path.basename(p)
+    if n.startswith("lib"): n = n[3:]
+    if n.endswith(".so"): n = n[:-3]
+    installed.add(n)
+try:
+    tree = ET.parse(panel_xml)
+    root = tree.getroot()
+    plugins_prop = None
+    for prop in root.findall("property"):
+        if prop.attrib.get("name") == "plugins":
+            plugins_prop = prop
+            break
+    missing_ids = set()
+    if plugins_prop is not None:
+        for prop in list(plugins_prop.findall("property")):
+            pname = prop.attrib.get("name", "")
+            if pname.startswith("plugin-"):
+                pval = prop.attrib.get("value", "")
+                if pval and pval not in installed:
+                    try:
+                        missing_ids.add(str(int(pname.split("-", 1)[1])))
+                    except Exception:
+                        pass
+                    plugins_prop.remove(prop)
+    if missing_ids:
+        for panels in root.findall(".//property[@name='plugin-ids']"):
+            for v in list(panels.findall("value")):
+                if v.attrib.get("value") in missing_ids:
+                    panels.remove(v)
+        tree.write(panel_xml, encoding="utf-8", xml_declaration=True)
+except Exception:
+    pass
+PY
                     fi
                     cat > /root/.config/tigervnc/xstartup <<'XEOF'
 #!/bin/sh
@@ -191,22 +243,25 @@ XEOF
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
   #screen { width: 100%; height: 100%; background: #000000; }
   #msg { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.85); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font: 12px sans-serif; z-index: 10; }
+  #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; }
 </style>
 </head>
 <body>
 <div id="msg">Đang kết nối...</div>
+<input id="kbd" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
 <div id="screen"></div>
 <script type="module">
   import RFB from './core/rfb.js';
   const msg = document.getElementById('msg');
   const screen = document.getElementById('screen');
+  const kbd = document.getElementById('kbd');
   let rfb = null;
   function connect() {
     try {
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       rfb = new RFB(screen, wsUrl);
       rfb.scaleViewport = true;
-      rfb.resizeSession = false;
+      rfb.resizeSession = ${if (autoResize) "true" else "false"};
       rfb.showDotCursor = true;
       rfb.addEventListener('connect', () => { msg.style.display = 'none'; });
       rfb.addEventListener('disconnect', () => {
@@ -219,6 +274,35 @@ XEOF
       msg.textContent = 'Lỗi: ' + (e && e.message ? e.message : e);
     }
   }
+  function charToKeysym(ch) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0x20 && cp <= 0x7e) return cp;
+    return 0x01000000 | cp;
+  }
+  kbd.addEventListener('input', () => {
+    if (!rfb || !kbd.value) return;
+    for (const ch of kbd.value) {
+      rfb.sendKey(charToKeysym(ch));
+    }
+    kbd.value = '';
+  });
+  kbd.addEventListener('keydown', (ev) => {
+    if (!rfb) return;
+    const map = {
+      Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+      Delete: 0xffff, Home: 0xff50, Left: 0xff51, ArrowLeft: 0xff51,
+      Up: 0xff52, ArrowUp: 0xff52, Right: 0xff53, ArrowRight: 0xff53,
+      Down: 0xff54, ArrowDown: 0xff54, End: 0xff57
+    };
+    if (map[ev.key]) {
+      ev.preventDefault();
+      rfb.sendKey(map[ev.key]);
+    }
+  });
+  window.focusVnc = () => { kbd.focus(); if (rfb) rfb.focus(); };
+  window.setVncViewOnly = (v) => { if (rfb) rfb.viewOnly = !!v; };
+  window.sendVncCtrlAltDel = () => { if (rfb) rfb.sendCtrlAltDel(); };
+  window.sendVncSuper = () => { if (rfb) rfb.sendKey(0xffeb); };
   connect();
 </script>
 </body>

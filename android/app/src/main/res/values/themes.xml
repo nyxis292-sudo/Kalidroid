@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Kalidroid" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.Kalidroid" parent="Theme.MaterialComponents.NoActionBar">
         <item name="colorPrimary">@color/kali_accent</item>
-        <item name="colorPrimaryVariant">@color/kali_surface</item>
-        <item name="colorOnPrimary">@color/kali_bg</item>
+        <item name="colorPrimaryVariant">#000000</item>
+        <item name="colorOnPrimary">#000000</item>
         <item name="colorSecondary">@color/kali_green</item>
-        <item name="android:windowBackground">@color/kali_bg</item>
-        <item name="android:statusBarColor">@color/kali_bg</item>
-        <item name="android:navigationBarColor">@color/kali_surface</item>
+        <item name="colorSurface">#0A0A0A</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
     </style>
 </resources>

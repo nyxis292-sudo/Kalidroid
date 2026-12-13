@@ -1,70 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/kali_bg">
-
-    <!-- Minimal top bar -->
-    <LinearLayout
-        android:id="@+id/topBar"
-        android:layout_width="0dp"
-        android:layout_height="44dp"
-        android:background="@color/kali_surface"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
-        android:visibility="gone"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
-
-        <Button
-            android:id="@+id/btnModeTerminal"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="Terminal"
-            android:textColor="@color/kali_accent"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btnModeDesktop"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="Desktop"
-            android:textColor="@color/kali_muted" />
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <Button
-            android:id="@+id/btnTopAction"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minHeight="0dp"
-            android:text="Reset"
-            android:textColor="@color/kali_muted"
-            android:textSize="12sp" />
-    </LinearLayout>
+    android:background="#000000">
 
     <!-- Terminal view -->
     <LinearLayout
         android:id="@+id/tabTerminal"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
         android:orientation="vertical"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar">
+        android:visibility="gone">
 
         <WebView
             android:id="@+id/terminalWebView"
@@ -74,14 +22,15 @@
 
         <HorizontalScrollView
             android:layout_width="match_parent"
-            android:layout_height="38dp"
-            android:background="@color/kali_surface"
+            android:layout_height="36dp"
+            android:background="#000000"
             android:scrollbars="none">
 
             <LinearLayout
                 android:id="@+id/extraKeysRow"
                 android:layout_width="wrap_content"
                 android:layout_height="match_parent"
+                android:background="#000000"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="6dp" />
@@ -91,13 +40,10 @@
     <!-- Desktop view -->
     <FrameLayout
         android:id="@+id/tabDesktop"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar">
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone">
 
         <WebView
             android:id="@+id/desktopWebView"
@@ -108,49 +54,61 @@
             android:id="@+id/desktopInstallBanner"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/kali_bg"
+            android:background="#000000"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="28dp"
             android:visibility="gone">
 
-        <TextView
-            android:id="@+id/desktopBannerText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center"
-            android:text="Chưa cài Kali Desktop (XFCE + Theme Kali)"
-            android:textColor="@color/kali_text"
-            android:textSize="15sp" />
+            <TextView
+                android:id="@+id/desktopBannerText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="Chưa cài Kali Desktop"
+                android:textColor="@color/kali_text"
+                android:textSize="15sp" />
 
-        <Button
-            android:id="@+id/btnInstallDesktop"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="Cài Kali Desktop" />
+            <Button
+                android:id="@+id/btnInstallDesktop"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="Cài Kali Desktop" />
         </LinearLayout>
     </FrameLayout>
+
+    <!-- Single draggable floating switch button -->
+    <ImageButton
+        android:id="@+id/fabSwitch"
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="18dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/fab_bg"
+        android:contentDescription="Chuyển Terminal / Desktop (Nhấn giữ để mở cài đặt)"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@android:drawable/ic_menu_gallery"
+        android:tint="@color/kali_accent"
+        android:visibility="gone" />
 
     <!-- Setup overlay during first-launch extraction: single spinner only -->
     <LinearLayout
         android:id="@+id/setupOverlay"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:background="#000000"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="28dp"
-        android:visibility="visible"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        android:visibility="visible">
 
         <ProgressBar
             android:id="@+id/setupProgressBar"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:indeterminate="true"
             android:indeterminateTint="@color/kali_accent" />
 
@@ -176,4 +134,4 @@
             android:visibility="gone" />
     </LinearLayout>
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+</FrameLayout>
