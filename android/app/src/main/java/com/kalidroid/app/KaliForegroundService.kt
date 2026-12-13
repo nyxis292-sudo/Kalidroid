@@ -47,7 +47,7 @@ class KaliForegroundService : Service() {
     private var lastGeometry = "720x1560"
 
     @Volatile
-    private var lastDpi = 72
+    private var lastDpi = 56
 
     private var watchdogJob: kotlinx.coroutines.Job? = null
 
@@ -78,7 +78,7 @@ class KaliForegroundService : Service() {
     }
 
     @Synchronized
-    fun startAll(geometry: String, dpi: Int = 72) {
+    fun startAll(geometry: String, dpi: Int = 56) {
         lastGeometry = geometry
         lastDpi = dpi
         if (isVncAlive()) {
@@ -257,11 +257,11 @@ XEOF
 <title>Kalidroid</title>
 <style>
   html, body, #screen, #screen > div { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000 !important; overflow: hidden; touch-action: none; }
-  #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; }
+  #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 </style>
 </head>
 <body>
-<input id="kbd" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+<input id="kbd" type="text" disabled tabindex="-1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
 <div id="screen"></div>
 <script type="module">
   import RFB from './core/rfb.js';
@@ -316,12 +316,79 @@ XEOF
     return bw <= 16 && bh >= 12 && hoty >= minY + 4 && hoty <= maxY - 4;
   }
 
+  const SENTINEL = ' ';
+  let kbdOpen = false;
+  let kbdOpenedAt = 0;
+  let maxViewportH = window.innerHeight || 0;
+  let viewportShrunk = false;
+  let lastBackspaceAt = 0;
+
+  function resetSentinel() {
+    if (kbd.disabled) return;
+    if (kbd.value !== SENTINEL) kbd.value = SENTINEL;
+    try { kbd.setSelectionRange(1, 1); } catch (_) {}
+  }
+
+  function sendVncBackspace() {
+    const now = Date.now();
+    if (now - lastBackspaceAt < 35) return;
+    lastBackspaceAt = now;
+    if (rfb) rfb.sendKey(0xff08);
+  }
+
+  window.onNativeBackspace = () => {
+    setTimeout(() => {
+      if (Date.now() - lastBackspaceAt >= 45) {
+        lastBackspaceAt = Date.now();
+        if (rfb) rfb.sendKey(0xff08);
+      }
+    }, 25);
+  };
+
+  function openKeyboard() {
+    kbdOpen = true;
+    kbdOpenedAt = Date.now();
+    viewportShrunk = false;
+    maxViewportH = Math.max(maxViewportH, window.innerHeight || 0);
+    kbd.disabled = false;
+    kbd.focus({ preventScroll: true });
+    resetSentinel();
+    if (window.AndroidBridge && window.AndroidBridge.showKeyboard) {
+      window.AndroidBridge.showKeyboard();
+    }
+  }
+
+  function closeKeyboard() {
+    if (document.activeElement === kbd) {
+      kbd.blur();
+    }
+    kbd.value = '';
+    kbd.disabled = true;
+    kbdOpen = false;
+    viewportShrunk = false;
+    if (window.AndroidBridge && window.AndroidBridge.hideKeyboard) {
+      window.AndroidBridge.hideKeyboard();
+    }
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+      const h = window.visualViewport.height;
+      if (h > maxViewportH) maxViewportH = h;
+      if (!kbdOpen) return;
+      if (h < maxViewportH - 100) {
+        viewportShrunk = true;
+      } else if (viewportShrunk && Date.now() - kbdOpenedAt > 500 && h >= maxViewportH - 40) {
+        closeKeyboard();
+      }
+    });
+  }
+
   function checkAndOpenKeyboard() {
     if (isTextCursor()) {
-      kbd.focus();
-      if (window.AndroidBridge && window.AndroidBridge.showKeyboard) {
-        window.AndroidBridge.showKeyboard();
-      }
+      openKeyboard();
+    } else {
+      closeKeyboard();
     }
   }
 
@@ -334,6 +401,9 @@ XEOF
     ev.preventDefault();
     ev.stopPropagation();
     ev.stopImmediatePropagation();
+    if (kbdOpen && !isTextCursor()) {
+      closeKeyboard();
+    }
     if (!rfb) return;
     if (ev.touches.length === 2) {
       clearTimeout(holdTimer);
@@ -406,6 +476,9 @@ XEOF
     } else if (!moved) {
       sendButton(4);
       setTimeout(() => sendButton(0), 40);
+      if (!isTextCursor()) closeKeyboard();
+    } else if (kbdOpen && !isTextCursor()) {
+      closeKeyboard();
     }
   }, { capture: true, passive: false });
 
@@ -426,18 +499,42 @@ XEOF
     return 0x01000000 | cp;
   }
 
+  kbd.addEventListener('beforeinput', (ev) => {
+    if (!rfb) return;
+    if (ev.inputType === 'deleteContentBackward' || ev.inputType === 'deleteWordBackward' || ev.inputType === 'deleteSoftLineBackward') {
+      ev.preventDefault();
+      sendVncBackspace();
+      resetSentinel();
+    }
+  });
+
   kbd.addEventListener('input', () => {
-    if (!rfb || !kbd.value) return;
-    for (const ch of kbd.value) {
+    if (!rfb) return;
+    const val = kbd.value;
+    if (val.length === 0) {
+      sendVncBackspace();
+      resetSentinel();
+      return;
+    }
+    const text = val.startsWith(SENTINEL)
+      ? val.slice(SENTINEL.length)
+      : (val.endsWith(SENTINEL) && val.length > SENTINEL.length ? val.slice(0, -SENTINEL.length) : val);
+    for (const ch of text) {
       rfb.sendKey(charToKeysym(ch));
     }
-    kbd.value = '';
+    resetSentinel();
   });
 
   kbd.addEventListener('keydown', (ev) => {
     if (!rfb) return;
+    if (ev.key === 'Backspace' || ev.keyCode === 8) {
+      ev.preventDefault();
+      sendVncBackspace();
+      resetSentinel();
+      return;
+    }
     const map = {
-      Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
+      Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
       Delete: 0xffff, Home: 0xff50, Left: 0xff51, ArrowLeft: 0xff51,
       Up: 0xff52, ArrowUp: 0xff52, Right: 0xff53, ArrowRight: 0xff53,
       Down: 0xff54, ArrowDown: 0xff54, End: 0xff57

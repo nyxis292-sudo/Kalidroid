@@ -52,9 +52,27 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 desktopWebView.requestFocus()
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(desktopWebView, InputMethodManager.SHOW_FORCED)
+                desktopWebView.postDelayed({
+                    imm.showSoftInput(desktopWebView, 0)
+                }, 30)
             }
         }
+
+        @JavascriptInterface
+        fun hideKeyboard() {
+            runOnUiThread {
+                desktopWebView.clearFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(desktopWebView.windowToken, 0)
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode == android.view.KeyEvent.KEYCODE_DEL) {
+            desktopWebView.evaluateJavascript("window.onNativeBackspace && window.onNativeBackspace()", null)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private val connection = object : ServiceConnection {
@@ -62,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             val binder = service as KaliForegroundService.LocalBinder
             kaliService = binder.getService()
             bound = true
-            kaliService?.startAll(computePhoneGeometry(), 72)
+            kaliService?.startAll(computePhoneGeometry(), 56)
             observeState()
         }
 
