@@ -20,14 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
-data class KaliServiceState(
-    val ready: Boolean = false,
-    val extracting: Boolean = false,
-    val progress: Int = 0,
-    val statusText: String = "Đang khởi tạo...",
-    val error: String? = null,
-    val vncRunning: Boolean = false,
-    val desktopInstalled: Boolean = false
+data class DesktopState(
+    val ready: Boolean = false
 )
 
 class KaliForegroundService : Service() {
@@ -42,24 +36,24 @@ class KaliForegroundService : Service() {
     lateinit var kaliEnv: KaliEnv
         private set
 
-    private var wsServer: PtyWebSocketServer? = null
     private var vncProcess: Process? = null
     private var novncProcess: Process? = null
 
-    private val _state = MutableStateFlow(KaliServiceState())
-    val state: StateFlow<KaliServiceState> = _state
+    @Volatile
+    private var startedOnce = false
+
+    private val _state = MutableStateFlow(DesktopState(ready = false))
+    val state: StateFlow<DesktopState> = _state
 
     override fun onCreate() {
         super.onCreate()
         kaliEnv = KaliEnv(applicationContext)
-        startForegroundCompat("Đang khởi tạo Kali Linux...")
-        initializeKali()
+        startForegroundCompat("Kalidroid")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_ALL) {
-            stopDesktop()
-            wsServer?.shutdown()
+        if (intent?.action == ACTION_STOP) {
+            stopDesktopInternal()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -69,114 +63,78 @@ class KaliForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
-        stopDesktop()
-        wsServer?.shutdown()
+        stopDesktopInternal()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun initializeKali() {
+    @Synchronized
+    fun startAll(geometry: String, dpi: Int = 96) {
+        if (startedOnce && isVncAlive()) {
+            _state.value = DesktopState(ready = true)
+            return
+        }
+        startedOnce = true
+
         scope.launch {
             try {
                 if (!kaliEnv.isInstalled()) {
-                    _state.value = KaliServiceState(
-                        ready = false,
-                        extracting = true,
-                        progress = 1,
-                        statusText = "Đang giải nén Kali Linux ARM64 lần đầu..."
-                    )
-                    kaliEnv.extractEmbeddedRootfs { pct, msg ->
-                        _state.value = _state.value.copy(
-                            extracting = true,
-                            progress = pct,
-                            statusText = msg
-                        )
-                        updateNotification(msg)
-                    }
+                    kaliEnv.extractEmbeddedRootfs { _, _ -> }
                 } else {
                     kaliEnv.configureGuestDefaults()
                     kaliEnv.verifyProot()
                 }
 
-                startPtyServer()
-                _state.value = KaliServiceState(
-                    ready = true,
-                    extracting = false,
-                    progress = 100,
-                    statusText = "Kali Linux đã sẵn sàng",
-                    vncRunning = isVncAlive(),
-                    desktopInstalled = kaliEnv.hasDesktopPackages()
-                )
-                updateNotification("Kali Linux đang chạy nền")
+                if (!kaliEnv.hasDesktopPackages()) {
+                    val installCmd = """
+                        export DEBIAN_FRONTEND=noninteractive
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock
+                        dpkg --configure -a || true
+                        apt-get update -y
+                        apt-get install -y kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils
+                    """.trimIndent()
+                    val rc = runGuestSync(installCmd)
+                    if (rc != 0) {
+                        File(kaliEnv.logDir, "install_desktop.log").writeText("apt install failed rc=$rc\n")
+                    }
+                }
+
+                startDesktopInternal(geometry, dpi)
+                _state.value = DesktopState(ready = isVncAlive())
             } catch (t: Throwable) {
-                _state.value = KaliServiceState(
-                    ready = false,
-                    extracting = false,
-                    error = t.message ?: t.javaClass.simpleName,
-                    statusText = "Lỗi khởi tạo: ${t.message}"
-                )
+                runCatching {
+                    kaliEnv.ensureRuntimeDirs()
+                    File(kaliEnv.logDir, "boot_error.log").writeText(t.stackTraceToString())
+                }
+                _state.value = DesktopState(ready = false)
             }
         }
     }
 
-    @Synchronized
-    private fun startPtyServer() {
-        if (wsServer == null) {
-            wsServer = PtyWebSocketServer(kaliEnv, 7681).apply { start() }
-        }
-        wsServer?.ensureShellRunning()
-    }
-
-    fun sendTerminalCommand(cmd: String) {
-        wsServer?.sendInput(cmd)
-    }
-
-    fun restartShell() {
-        scope.launch {
-            wsServer?.restartShell()
-        }
-    }
-
-    fun refreshCapabilities() {
-        _state.value = _state.value.copy(
-            desktopInstalled = kaliEnv.hasDesktopPackages(),
-            vncRunning = isVncAlive()
-        )
-    }
-
     fun isVncAlive(): Boolean {
-        val vncOk = vncProcess?.isAlive == true
-        val novncOk = novncProcess?.isAlive == true
-        return vncOk && novncOk
+        return vncProcess?.isAlive == true && novncProcess?.isAlive == true
     }
 
-    fun startDesktop(
-        geometry: String = "720x1560",
-        dpi: Int = 96,
-        autoResize: Boolean = true,
-        onReady: (Boolean, String) -> Unit
-    ) {
-        scope.launch {
-            try {
-                stopDesktopInternal()
-                kaliEnv.configureGuestDefaults()
+    private fun startDesktopInternal(geometry: String, dpi: Int) {
+        stopDesktopInternal()
+        kaliEnv.configureGuestDefaults()
 
-                val prepScript = """
-                    set -e
-                    mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml
-                    rm -rf /root/.vnc
-                    ln -sfn .config/tigervnc /root/.vnc
-                    if [ -d /etc/skel/.config/xfce4 ] && [ ! -f /root/.config/xfce4/.kalidroid_kali_theme ]; then
-                        rm -rf /root/.config/xfce4
-                        cp -a /etc/skel/.config/xfce4 /root/.config/xfce4
-                        mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
-                        touch /root/.config/xfce4/.kalidroid_kali_theme
-                    fi
-                    if [ ! -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
-                        cp /etc/xdg/xfce4/panel/default.xml /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
-                    fi
-                    if command -v python3 >/dev/null 2>&1 && [ -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ]; then
-                        python3 - <<'PY'
+        val prepScript = """
+            set -e
+            mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml
+            rm -rf /root/.vnc
+            ln -sfn .config/tigervnc /root/.vnc
+            if [ -d /etc/skel/.config/xfce4 ] && [ ! -f /root/.config/xfce4/.kalidroid_kali_theme ]; then
+                rm -rf /root/.config/xfce4
+                cp -a /etc/skel/.config/xfce4 /root/.config/xfce4
+                mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
+                touch /root/.config/xfce4/.kalidroid_kali_theme
+            fi
+            if [ ! -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
+                cp /etc/xdg/xfce4/panel/default.xml /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+            fi
+            if command -v python3 >/dev/null 2>&1 && [ -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ]; then
+                python3 - <<'PY'
 import glob, os, xml.etree.ElementTree as ET
 panel_xml = "/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 builtins = {"separator","showdesktop","directorymenu","launcher","pager","tasklist","systray","clock","actions","windowmenu"}
@@ -217,8 +175,8 @@ try:
 except Exception:
     pass
 PY
-                    fi
-                    cat > /root/.config/tigervnc/xstartup <<'XEOF'
+            fi
+            cat > /root/.config/tigervnc/xstartup <<'XEOF'
 #!/bin/sh
 unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
@@ -230,134 +188,68 @@ if command -v dbus-launch >/dev/null 2>&1; then
 fi
 exec startxfce4
 XEOF
-                    chmod +x /root/.config/tigervnc/xstartup
-                    if [ -d /usr/share/novnc ]; then
-                        cat > /usr/share/novnc/kalidroid.html <<'HEOF'
+            chmod +x /root/.config/tigervnc/xstartup
+            if [ -d /usr/share/novnc ]; then
+                cat > /usr/share/novnc/kalidroid.html <<'HEOF'
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Kalidroid Desktop</title>
+<title>Kalidroid</title>
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-  #screen { width: 100%; height: 100%; background: #000000; }
-  #msg { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.85); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font: 12px sans-serif; z-index: 10; }
-  #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; }
+  html, body, #screen { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
 </style>
 </head>
 <body>
-<div id="msg">Đang kết nối...</div>
-<input id="kbd" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
 <div id="screen"></div>
 <script type="module">
   import RFB from './core/rfb.js';
-  const msg = document.getElementById('msg');
   const screen = document.getElementById('screen');
-  const kbd = document.getElementById('kbd');
   let rfb = null;
   function connect() {
     try {
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       rfb = new RFB(screen, wsUrl);
       rfb.scaleViewport = true;
-      rfb.resizeSession = ${if (autoResize) "true" else "false"};
+      rfb.resizeSession = true;
       rfb.showDotCursor = true;
-      rfb.addEventListener('connect', () => { msg.style.display = 'none'; });
-      rfb.addEventListener('disconnect', () => {
-        msg.style.display = 'block';
-        msg.textContent = 'Đang kết nối lại...';
-        setTimeout(connect, 1500);
-      });
-    } catch (e) {
-      msg.style.display = 'block';
-      msg.textContent = 'Lỗi: ' + (e && e.message ? e.message : e);
+      rfb.addEventListener('disconnect', () => setTimeout(connect, 1200));
+    } catch (_) {
+      setTimeout(connect, 1200);
     }
   }
-  function charToKeysym(ch) {
-    const cp = ch.codePointAt(0);
-    if (cp >= 0x20 && cp <= 0x7e) return cp;
-    return 0x01000000 | cp;
-  }
-  kbd.addEventListener('input', () => {
-    if (!rfb || !kbd.value) return;
-    for (const ch of kbd.value) {
-      rfb.sendKey(charToKeysym(ch));
-    }
-    kbd.value = '';
-  });
-  kbd.addEventListener('keydown', (ev) => {
-    if (!rfb) return;
-    const map = {
-      Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
-      Delete: 0xffff, Home: 0xff50, Left: 0xff51, ArrowLeft: 0xff51,
-      Up: 0xff52, ArrowUp: 0xff52, Right: 0xff53, ArrowRight: 0xff53,
-      Down: 0xff54, ArrowDown: 0xff54, End: 0xff57
-    };
-    if (map[ev.key]) {
-      ev.preventDefault();
-      rfb.sendKey(map[ev.key]);
-    }
-  });
-  window.focusVnc = () => { kbd.focus(); if (rfb) rfb.focus(); };
-  window.setVncViewOnly = (v) => { if (rfb) rfb.viewOnly = !!v; };
-  window.sendVncCtrlAltDel = () => { if (rfb) rfb.sendCtrlAltDel(); };
-  window.sendVncSuper = () => { if (rfb) rfb.sendKey(0xffeb); };
   connect();
 </script>
 </body>
 </html>
 HEOF
-                    fi
-                    vncserver -kill :1 >/dev/null 2>&1 || true
-                    rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true
-                """.trimIndent()
+            fi
+            vncserver -kill :1 >/dev/null 2>&1 || true
+            rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true
+        """.trimIndent()
 
-                runGuestSync(prepScript)
+        runGuestSync(prepScript)
 
-                vncProcess = startGuestBackground(
-                    listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -fg"),
-                    File(kaliEnv.logDir, "vnc.log")
-                )
+        vncProcess = startGuestBackground(
+            listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -fg"),
+            File(kaliEnv.logDir, "vnc.log")
+        )
 
-                var waited = 0
-                while (waited < 24) {
-                    val hasPid = File(kaliEnv.rootDir, "root/.config/tigervnc")
-                        .listFiles()?.any { it.name.endsWith(":1.pid") } == true
-                    if (hasPid) break
-                    Thread.sleep(500)
-                    waited++
-                }
-
-                novncProcess = startGuestBackground(
-                    listOf("websockify", "--web=/usr/share/novnc", "6080", "127.0.0.1:5901"),
-                    File(kaliEnv.logDir, "novnc.log")
-                )
-                Thread.sleep(800)
-
-                val alive = isVncAlive()
-                _state.value = _state.value.copy(
-                    vncRunning = alive,
-                    desktopInstalled = kaliEnv.hasDesktopPackages()
-                )
-                if (alive) {
-                    updateNotification("Kali Terminal + XFCE Desktop đang chạy")
-                    onReady(true, "Desktop đã sẵn sàng")
-                } else {
-                    onReady(false, "Không khởi động được Desktop")
-                }
-            } catch (t: Throwable) {
-                onReady(false, t.message ?: "Lỗi khởi động Desktop")
-            }
+        var waited = 0
+        while (waited < 24) {
+            val hasPid = File(kaliEnv.rootDir, "root/.config/tigervnc")
+                .listFiles()?.any { it.name.endsWith(":1.pid") } == true
+            if (hasPid) break
+            Thread.sleep(500)
+            waited++
         }
-    }
 
-    fun stopDesktop() {
-        scope.launch {
-            stopDesktopInternal()
-            _state.value = _state.value.copy(vncRunning = false)
-            updateNotification("Kali Linux đang chạy nền")
-        }
+        novncProcess = startGuestBackground(
+            listOf("websockify", "--web=/usr/share/novnc", "6080", "127.0.0.1:5901"),
+            File(kaliEnv.logDir, "novnc.log")
+        )
+        Thread.sleep(800)
     }
 
     private fun stopDesktopInternal() {
@@ -368,16 +260,6 @@ HEOF
         }
         runCatching { vncProcess?.destroyForcibly() }
         vncProcess = null
-    }
-
-    fun resetRootfs() {
-        scope.launch {
-            stopDesktopInternal()
-            wsServer?.shutdown()
-            wsServer = null
-            kaliEnv.rootDir.deleteRecursively()
-            initializeKali()
-        }
     }
 
     private fun runGuestSync(bashCommand: String): Int {
@@ -413,17 +295,12 @@ HEOF
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Kalidroid Background Service",
+                "Kalidroid",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
         }
         startForeground(NOTIF_ID, buildNotification(text))
-    }
-
-    private fun updateNotification(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(text))
     }
 
     private fun buildNotification(text: String): Notification {
@@ -436,22 +313,22 @@ HEOF
         val stopIntent = PendingIntent.getService(
             this,
             1,
-            Intent(this, KaliForegroundService::class.java).apply { action = ACTION_STOP_ALL },
+            Intent(this, KaliForegroundService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Kalidroid — Kali Linux ARM64")
+            .setContentTitle("Kalidroid")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_kali_terminal)
+            .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(0, "Dừng", stopIntent)
+            .addAction(0, "Stop", stopIntent)
             .build()
     }
 
     companion object {
         private const val CHANNEL_ID = "kalidroid_service"
         private const val NOTIF_ID = 1001
-        const val ACTION_STOP_ALL = "com.kalidroid.app.STOP_ALL"
+        const val ACTION_STOP = "com.kalidroid.app.STOP"
     }
 }
