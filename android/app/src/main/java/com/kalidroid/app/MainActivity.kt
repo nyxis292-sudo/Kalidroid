@@ -9,11 +9,15 @@ import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
@@ -47,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var showDesktopMode = false
     private var terminalLoaded = false
     private var desktopStarting = false
+    private var desktopInstallTriggered = false
     private var viewOnlyMode = false
     private var hintedOnce = false
 
@@ -252,9 +257,14 @@ class MainActivity : AppCompatActivity() {
         btnRetrySetup.setOnClickListener { kaliService?.resetRootfs() }
 
         btnInstallDesktop.setOnClickListener {
-            kaliService?.sendTerminalCommand(
-                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils && rm -rf /root/.config/xfce4 && ([ -d /etc/skel/.config/xfce4 ] && cp -a /etc/skel/.config/xfce4 /root/.config/xfce4 && touch /root/.config/xfce4/.kalidroid_kali_theme || true) && echo '=== KALI DESKTOP READY ==='\n"
-            )
+            if (!desktopInstallTriggered) {
+                desktopInstallTriggered = true
+                btnInstallDesktop.isEnabled = false
+                btnInstallDesktop.text = "Đang cài trong Terminal..."
+                kaliService?.sendTerminalCommand(
+                    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common novnc websockify x11-xserver-utils && rm -rf /root/.config/xfce4 && ([ -d /etc/skel/.config/xfce4 ] && cp -a /etc/skel/.config/xfce4 /root/.config/xfce4 && touch /root/.config/xfce4/.kalidroid_kali_theme || true) && echo '=== KALI DESKTOP READY ==='\n"
+                )
+            }
             showDesktopMode = false
             updateModeUi()
             Toast.makeText(this, "Đang cài Kali Desktop trong Terminal...", Toast.LENGTH_LONG).show()
@@ -355,7 +365,8 @@ class MainActivity : AppCompatActivity() {
             if (showDesktopMode) "Chuyển sang Terminal" else "Chuyển sang Desktop",
             "Áp dụng & Khởi động lại Desktop",
             "Tắt Desktop VNC",
-            "Reset Terminal Shell"
+            "Reset Terminal Shell",
+            "Cấp toàn bộ quyền & bỏ tối ưu pin"
         )
         AlertDialog.Builder(this)
             .setTitle("Kalidroid VNC & Tùy chỉnh")
@@ -387,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                         showDesktopMode = false
                         updateModeUi()
                     }
+                    10 -> requestSpecialPermissions()
                 }
             }
             .setNegativeButton("Đóng", null)
@@ -511,16 +523,54 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestStorageIfNeeded() {
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-            val perms = arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            )
-            val missing = perms.any {
-                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+            perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+            perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+            perms.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 100)
+        }
+    }
+
+    private fun requestSpecialPermissions() {
+        requestStorageIfNeeded()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
             }
-            if (missing) {
-                ActivityCompat.requestPermissions(this, perms, 100)
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
             }
         }
     }
