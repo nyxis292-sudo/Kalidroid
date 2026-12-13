@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull()) ?: 100
+val appVersionName = project.findProperty("versionName")?.toString() ?: "1.0.0"
+
 android {
     namespace = "com.kalidroid.app"
     compileSdk = 34
@@ -11,22 +14,40 @@ android {
         applicationId = "com.kalidroid.app"
         minSdk = 26
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        create("kalidroid") {
+            storeFile = file("kalidroid.p12")
+            storePassword = "kalidroid"
+            keyAlias = "kalidroid"
+            keyPassword = "kalidroid"
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("kalidroid")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("kalidroid")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

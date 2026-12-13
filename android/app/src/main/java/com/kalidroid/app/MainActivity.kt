@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -95,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         desktopWebView.webViewClient = WebViewClient()
 
         requestRequiredPermissions()
+        AppUpdater.checkInBackground(this)
 
         val svcIntent = Intent(this, KaliForegroundService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -103,6 +105,20 @@ class MainActivity : AppCompatActivity() {
             startService(svcIntent)
         }
         bindService(svcIntent, connection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyFullscreen()
+        kaliService?.ensureAlive(computePhoneGeometry())
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyFullscreen()
+        desktopWebView.postDelayed({
+            desktopWebView.evaluateJavascript("window.triggerDesktopResize && window.triggerDesktopResize()", null)
+        }, 180L)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

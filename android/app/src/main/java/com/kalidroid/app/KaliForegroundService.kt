@@ -43,6 +43,14 @@ class KaliForegroundService : Service() {
     @Volatile
     private var bootRunning = false
 
+    @Volatile
+    private var lastGeometry = "720x1560"
+
+    @Volatile
+    private var lastDpi = 72
+
+    private var watchdogJob: kotlinx.coroutines.Job? = null
+
     private val _state = MutableStateFlow(DesktopState(ready = false))
     val state: StateFlow<DesktopState> = _state
 
@@ -71,6 +79,8 @@ class KaliForegroundService : Service() {
 
     @Synchronized
     fun startAll(geometry: String, dpi: Int = 72) {
+        lastGeometry = geometry
+        lastDpi = dpi
         if (isVncAlive()) {
             _state.value = DesktopState(ready = true, error = null)
             return
@@ -114,6 +124,7 @@ class KaliForegroundService : Service() {
                     throw IllegalStateException("VNC/noVNC không chạy được:\n$vncLog\n$novncLog".trim())
                 }
                 _state.value = DesktopState(ready = true, error = null)
+                startWatchdog()
             } catch (t: Throwable) {
                 runCatching {
                     kaliEnv.ensureRuntimeDirs()
@@ -122,6 +133,30 @@ class KaliForegroundService : Service() {
                 _state.value = DesktopState(ready = false, error = t.message ?: t.javaClass.simpleName)
             } finally {
                 bootRunning = false
+            }
+        }
+    }
+
+    fun ensureAlive(geometry: String) {
+        lastGeometry = geometry
+        if (!isVncAlive() && !bootRunning && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
+            startAll(geometry, lastDpi)
+        }
+    }
+
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5000)
+                if (!bootRunning && !isVncAlive() && kaliEnv.hasDesktopPackages()) {
+                    runCatching {
+                        startDesktopInternal(lastGeometry, lastDpi)
+                        if (isVncAlive()) {
+                            _state.value = DesktopState(ready = true, error = null)
+                        }
+                    }
+                }
             }
         }
     }
@@ -136,7 +171,10 @@ class KaliForegroundService : Service() {
 
         val prepScript = """
             set -e
-            mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml
+            mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml /root/.config/autostart
+            for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop; do
+                printf '[Desktop Entry]\nHidden=true\n' > "/root/.config/autostart/${'$'}s"
+            done
             rm -rf /root/.vnc
             ln -sfn .config/tigervnc /root/.vnc
             if [ -d /etc/skel/.config/xfce4 ] && [ ! -f /root/.config/xfce4/.kalidroid_kali_theme ]; then
@@ -201,6 +239,14 @@ chmod 700 ${'$'}XDG_RUNTIME_DIR
 if command -v dbus-launch >/dev/null 2>&1; then
     eval ${'$'}(dbus-launch --sh-syntax)
 fi
+(
+  sleep 2
+  while true; do
+    xset s off -dpms s noblank >/dev/null 2>&1 || true
+    pkill -f xfce4-screensaver >/dev/null 2>&1 || true
+    sleep 20
+  done
+) &
 exec startxfce4
 XEOF
             chmod +x /root/.config/tigervnc/xstartup
@@ -213,7 +259,7 @@ XEOF
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Kalidroid</title>
 <style>
-  html, body, #screen { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; touch-action: none; }
+  html, body, #screen, #screen > div { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000 !important; overflow: hidden; touch-action: none; }
   #kbd { position: fixed; left: -9999px; top: 0; opacity: 0; width: 1px; height: 1px; }
 </style>
 </head>
@@ -410,7 +456,7 @@ XEOF
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       rfb = new RFB(screen, wsUrl);
       rfb.scaleViewport = true;
-      rfb.resizeSession = false;
+      rfb.resizeSession = true;
       rfb.showDotCursor = true;
       rfb.addEventListener('connect', () => {
         const r = canvasRect();
@@ -421,6 +467,9 @@ XEOF
       setTimeout(connect, 1200);
     }
   }
+  window.triggerDesktopResize = () => {
+    window.dispatchEvent(new Event('resize'));
+  };
   connect();
 </script>
 </body>
@@ -434,7 +483,7 @@ HEOF
         runGuestSync(prepScript)
 
         vncProcess = startGuestBackground(
-            listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -fg"),
+            listOf("/bin/bash", "-c", "vncserver :1 -geometry $geometry -dpi $dpi -depth 24 -localhost yes -SecurityTypes None -AlwaysShared -fg"),
             File(kaliEnv.logDir, "vnc.log")
         )
 

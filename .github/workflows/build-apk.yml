@@ -51,7 +51,8 @@ jobs:
       - name: Build Debug APK (with embedded Kali ARM64 rootfs)
         working-directory: android
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
+          VC=$((100 + GITHUB_RUN_NUMBER))
+          gradle assembleDebug -PversionCode="$VC" -PversionName="1.0.${GITHUB_RUN_NUMBER}" --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk ../Kalidroid-arm64.apk
           ls -lh ../Kalidroid-arm64.apk
 
@@ -65,8 +66,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VC=$((100 + GITHUB_RUN_NUMBER))
+          gh release edit latest --title "Kalidroid 1.0.${GITHUB_RUN_NUMBER} (vc:$VC)" 2>/dev/null || \
           gh release create latest Kalidroid-arm64.apk \
-            --title "Kalidroid Latest APK" \
-            --notes "Standalone Android APK (arm64-v8a) with embedded Kali NetHunter Nano ARM64 rootfs, proot, xterm.js PTY terminal, and XFCE/noVNC desktop installer." \
-            2>/dev/null || \
+            --title "Kalidroid 1.0.${GITHUB_RUN_NUMBER} (vc:$VC)" \
+            --notes "Standalone Android APK (arm64-v8a) with embedded Kali NetHunter Nano ARM64 rootfs."
           gh release upload latest Kalidroid-arm64.apk --clobber
