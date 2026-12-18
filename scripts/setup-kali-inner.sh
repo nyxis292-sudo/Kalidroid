@@ -4,9 +4,13 @@
 set -euo pipefail
 
 INSTALL_DESKTOP=0
-if [ "${1:-}" = "--desktop" ]; then
-    INSTALL_DESKTOP=1
-fi
+INSTALL_TOOLS=0
+for arg in "$@"; do
+    case "$arg" in
+        --desktop) INSTALL_DESKTOP=1 ;;
+        --tools) INSTALL_TOOLS=1 ;;
+    esac
+done
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -29,6 +33,20 @@ mkdir -p /etc/apt/apt.conf.d
 cat > /etc/apt/apt.conf.d/99kalidroid-proot <<'EOF'
 APT::Sandbox::User "root";
 EOF
+cat > /etc/apt/apt.conf.d/99kalidroid-dpkg <<'EOF'
+Dpkg::Options {
+    "--force-confdef";
+    "--force-confold";
+};
+EOF
+
+# Prevent dpkg/apt service postinst scripts from hanging or failing in proot
+mkdir -p /usr/sbin
+cat > /usr/sbin/policy-rc.d <<'EOF'
+#!/bin/sh
+exit 101
+EOF
+chmod 755 /usr/sbin/policy-rc.d
 
 # Ensure groups for Android/Termux sockets if needed
 groupadd -g 3003 inet 2>/dev/null || true
@@ -47,18 +65,147 @@ EOF
     chmod 755 /usr/local/bin/bwrap
 fi
 
+mkdir -p /etc/profile.d /usr/local/bin
+cat > /etc/profile.d/kalidroid-browser.sh <<'EOF'
+export MOZ_FAKE_NO_SANDBOX=1
+export MOZ_DISABLE_CONTENT_SANDBOX=1
+export MOZ_DISABLE_GMP_SANDBOX=1
+export MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+export MOZ_DISABLE_UTILITY_SANDBOX=1
+EOF
+
+cat > /usr/local/bin/kalidroid-browser <<'EOF'
+#!/bin/sh
+export HOME="${HOME:-/root}"
+export DISPLAY="${DISPLAY:-:1}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-root}"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+export MOZ_FAKE_NO_SANDBOX=1
+export MOZ_DISABLE_CONTENT_SANDBOX=1
+export MOZ_DISABLE_GMP_SANDBOX=1
+export MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+export MOZ_DISABLE_UTILITY_SANDBOX=1
+if [ -x /usr/bin/firefox-esr ]; then
+    exec /usr/bin/firefox-esr "$@"
+elif [ -x /usr/bin/firefox ]; then
+    exec /usr/bin/firefox "$@"
+elif [ -x /usr/bin/chromium ]; then
+    exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"
+else
+    echo "No browser installed in Kalidroid" >&2
+    exit 1
+fi
+EOF
+chmod 755 /usr/local/bin/kalidroid-browser
+
+configure_browser() {
+    if [ -x /usr/bin/firefox-esr ]; then
+        for bname in firefox-esr firefox; do
+            cat > "/usr/local/bin/$bname" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/kalidroid-browser "$@"
+EOF
+            chmod 755 "/usr/local/bin/$bname"
+        done
+    fi
+    for pref_dir in /usr/lib/firefox-esr/browser/defaults/preferences /usr/lib/firefox-esr/defaults/pref; do
+        if [ -d "$pref_dir" ]; then
+            cat > "$pref_dir/99-kalidroid.js" <<'EOF'
+pref("security.sandbox.content.level", 0);
+pref("security.sandbox.gmp.level", 0);
+pref("security.sandbox.rdd.level", 0);
+pref("security.sandbox.socket.level", 0);
+pref("media.rdd-process.enabled", false);
+pref("gfx.webrender.software", true);
+EOF
+        fi
+    done
+    if command -v update-alternatives >/dev/null 2>&1; then
+        update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/kalidroid-browser 250 >/dev/null 2>&1 || true
+        update-alternatives --set x-www-browser /usr/local/bin/kalidroid-browser >/dev/null 2>&1 || true
+    fi
+    mkdir -p /root/.local/share/xfce4/helpers /root/.config/xfce4
+    cat > /root/.local/share/xfce4/helpers/custom-WebBrowser.desktop <<'EOF'
+[Desktop Entry]
+NoDisplay=true
+Version=1.0
+Encoding=UTF-8
+Type=X-XFCE-Helper
+X-XFCE-Category=WebBrowser
+X-XFCE-CommandsWithParameter=/usr/local/bin/kalidroid-browser "%s"
+Icon=firefox-esr
+Name=Firefox ESR
+X-XFCE-Commands=/usr/local/bin/kalidroid-browser
+EOF
+    if [ -f /root/.config/xfce4/helpers.rc ]; then
+        grep -v '^WebBrowser=' /root/.config/xfce4/helpers.rc > /root/.config/xfce4/helpers.rc.tmp || true
+        mv /root/.config/xfce4/helpers.rc.tmp /root/.config/xfce4/helpers.rc
+    fi
+    printf 'WebBrowser=custom-WebBrowser\n' >> /root/.config/xfce4/helpers.rc
+    cat > /root/.config/mimeapps.list <<'EOF'
+[Default Applications]
+text/html=firefox-esr.desktop
+application/xhtml+xml=firefox-esr.desktop
+x-scheme-handler/http=firefox-esr.desktop
+x-scheme-handler/https=firefox-esr.desktop
+x-scheme-handler/about=firefox-esr.desktop
+x-scheme-handler/unknown=firefox-esr.desktop
+EOF
+}
+
 if [ "$INSTALL_DESKTOP" -eq 1 ]; then
     echo "[kalidroid-inner] Updating apt package index..."
     apt-get update -y
-    echo "[kalidroid-inner] Ensuring XFCE4, TigerVNC, DBus, and noVNC are installed..."
-    apt-get install -y --no-install-recommends \
+    echo "[kalidroid-inner] Installing XFCE4, TigerVNC, noVNC, Firefox ESR, and Fastfetch..."
+    apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+        kali-themes \
+        kali-defaults-desktop \
+        kali-menu \
         xfce4 \
         xfce4-terminal \
+        xfce4-whiskermenu-plugin \
+        xfce4-cpugraph-plugin \
+        xfce4-genmon-plugin \
+        xfce4-notifyd \
         dbus-x11 \
         tigervnc-standalone-server \
         tigervnc-common \
         novnc \
         websockify \
-        x11-xserver-utils
-    echo "[kalidroid-inner] Desktop & VNC dependencies ready."
+        x11-xserver-utils \
+        firefox-esr \
+        xdg-utils \
+        libnotify-bin \
+        fastfetch \
+        htop \
+        git \
+        curl \
+        wget \
+        tmux \
+        zsh
+    configure_browser
+    echo "[kalidroid-inner] Desktop, Firefox ESR, and Fastfetch ready."
+fi
+
+if [ "$INSTALL_TOOLS" -eq 1 ]; then
+    echo "[kalidroid-inner] Installing Kali default tools (kali-linux-default) and fastfetch..."
+    if command -v debconf-set-selections >/dev/null 2>&1; then
+        printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+        printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+        printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+        printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+    fi
+    apt-get update -y
+    apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+        kali-linux-default \
+        fastfetch \
+        firefox-esr \
+        xdg-utils
+    configure_browser
+    mkdir -p /var/lib/kalidroid
+    touch /var/lib/kalidroid/kali_default_v1.done
+    echo "[kalidroid-inner] Kali tools installation complete."
 fi

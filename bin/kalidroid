@@ -205,6 +205,12 @@ unset DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 mkdir -p \$XDG_RUNTIME_DIR
 chmod 700 \$XDG_RUNTIME_DIR
+export MOZ_FAKE_NO_SANDBOX=1
+export MOZ_DISABLE_CONTENT_SANDBOX=1
+export MOZ_DISABLE_GMP_SANDBOX=1
+export MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+export MOZ_DISABLE_UTILITY_SANDBOX=1
 if command -v dbus-launch >/dev/null 2>&1; then
     eval \$(dbus-launch --sh-syntax)
 fi
@@ -322,7 +328,8 @@ Kalidroid - Real Kali Linux ARM64 in Android/Termux (proot)
 Usage:
   kalidroid [shell] [--user <name>]   Enter interactive Kali Linux shell (default: root)
   kalidroid exec <cmd...>             Run a command inside Kali Linux
-  kalidroid setup-desktop             Install/verify XFCE4, TigerVNC, and noVNC inside Kali
+  kalidroid setup-desktop             Install/verify XFCE4, TigerVNC, noVNC, Firefox ESR, and Fastfetch
+  kalidroid install-tools             Install Kali default tools (kali-linux-default) and Fastfetch
   kalidroid vnc <start|stop|status>   Manage Kali XFCE Desktop (VNC :5901 + noVNC :6080)
   kalidroid web <start|stop>          Manage browser Web Terminal via ttyd (:7681)
   kalidroid info                      Show Kali OS info, disk usage, and service status
@@ -350,6 +357,14 @@ case "$cmd" in
         require_installed
         if [ -f "$REPO_DIR/scripts/setup-kali-inner.sh" ]; then
             run_in_kali root /bin/bash /opt/kalidroid/scripts/setup-kali-inner.sh --desktop
+        else
+            die "scripts/setup-kali-inner.sh not found in $REPO_DIR"
+        fi
+        ;;
+    install-tools)
+        require_installed
+        if [ -f "$REPO_DIR/scripts/setup-kali-inner.sh" ]; then
+            run_in_kali root /bin/bash /opt/kalidroid/scripts/setup-kali-inner.sh --tools
         else
             die "scripts/setup-kali-inner.sh not found in $REPO_DIR"
         fi

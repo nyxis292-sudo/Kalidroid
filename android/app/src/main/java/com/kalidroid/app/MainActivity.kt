@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var desktopWebView: WebView
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var loadingSpinner: ProgressBar
+    private lateinit var loadingStatusText: TextView
     private lateinit var loadingErrorText: TextView
 
     inner class AndroidBridge {
@@ -99,6 +100,7 @@ class MainActivity : AppCompatActivity() {
         desktopWebView = findViewById(R.id.desktopWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
         loadingSpinner = findViewById(R.id.loadingSpinner)
+        loadingStatusText = findViewById(R.id.loadingStatusText)
         loadingErrorText = findViewById(R.id.loadingErrorText)
 
         desktopWebView.setBackgroundColor(Color.BLACK)
@@ -182,11 +184,18 @@ class MainActivity : AppCompatActivity() {
                     loadingOverlay.visibility = View.VISIBLE
                     if (st.error != null) {
                         loadingSpinner.visibility = View.GONE
+                        loadingStatusText.visibility = View.GONE
                         loadingErrorText.visibility = View.VISIBLE
                         loadingErrorText.text = st.error
                     } else {
                         loadingSpinner.visibility = View.VISIBLE
                         loadingErrorText.visibility = View.GONE
+                        if (!st.status.isNullOrBlank()) {
+                            loadingStatusText.visibility = View.VISIBLE
+                            loadingStatusText.text = st.status
+                        } else {
+                            loadingStatusText.visibility = View.GONE
+                        }
                     }
                 }
             }

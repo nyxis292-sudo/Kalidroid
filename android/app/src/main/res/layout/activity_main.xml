@@ -28,6 +28,17 @@
             android:indeterminateTint="@color/kali_accent" />
 
         <TextView
+            android:id="@+id/loadingStatusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:maxLines="3"
+            android:textColor="#9CA3AF"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/loadingErrorText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

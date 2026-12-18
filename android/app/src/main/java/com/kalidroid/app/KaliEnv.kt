@@ -40,7 +40,14 @@ class KaliEnv(private val context: Context) {
         return (guestPathExists("usr/bin/tigervncserver") || guestPathExists("usr/bin/vncserver")) &&
             guestPathExists("usr/bin/startxfce4") &&
             guestPathExists("usr/share/themes/Kali-Dark") &&
-            File(rootDir, "usr/share/novnc/vnc.html").exists()
+            File(rootDir, "usr/share/novnc/vnc.html").exists() &&
+            (guestPathExists("usr/bin/firefox-esr") || guestPathExists("usr/bin/firefox")) &&
+            guestPathExists("usr/bin/fastfetch") &&
+            File(rootDir, "var/lib/kalidroid/base_tools_v2.done").exists()
+    }
+
+    fun hasKaliDefaultTools(): Boolean {
+        return File(rootDir, "var/lib/kalidroid/kali_default_v1.done").exists()
     }
 
     fun ensureRuntimeDirs() {
@@ -176,6 +183,33 @@ class KaliEnv(private val context: Context) {
         val aptConfDir = File(etcDir, "apt/apt.conf.d")
         aptConfDir.mkdirs()
         File(aptConfDir, "99kalidroid-proot").writeText("APT::Sandbox::User \"root\";\n")
+        File(aptConfDir, "99kalidroid-dpkg").writeText(
+            """
+            Dpkg::Options {
+                "--force-confdef";
+                "--force-confold";
+            };
+            """.trimIndent() + "\n"
+        )
+
+        val usrSbin = File(rootDir, "usr/sbin")
+        usrSbin.mkdirs()
+        val policyRc = File(usrSbin, "policy-rc.d")
+        policyRc.writeText("#!/bin/sh\nexit 101\n")
+        runCatching { Os.chmod(policyRc.absolutePath, 0x1ED) }
+
+        val profileD = File(etcDir, "profile.d")
+        profileD.mkdirs()
+        File(profileD, "kalidroid-browser.sh").writeText(
+            """
+            export MOZ_FAKE_NO_SANDBOX=1
+            export MOZ_DISABLE_CONTENT_SANDBOX=1
+            export MOZ_DISABLE_GMP_SANDBOX=1
+            export MOZ_DISABLE_RDD_SANDBOX=1
+            export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+            export MOZ_DISABLE_UTILITY_SANDBOX=1
+            """.trimIndent() + "\n"
+        )
 
         val localBin = File(rootDir, "usr/local/bin")
         localBin.mkdirs()
@@ -190,7 +224,44 @@ class KaliEnv(private val context: Context) {
             exec /usr/bin/bwrap "${'$'}@"
             """.trimIndent() + "\n"
         )
-        runCatching { android.system.Os.chmod(bwrapWrapper.absolutePath, 0x1ED) }
+        runCatching { Os.chmod(bwrapWrapper.absolutePath, 0x1ED) }
+
+        val browserWrapper = File(localBin, "kalidroid-browser")
+        browserWrapper.writeText(
+            """
+            #!/bin/sh
+            export HOME="${'$'}{HOME:-/root}"
+            export DISPLAY="${'$'}{DISPLAY:-:1}"
+            export XDG_RUNTIME_DIR="${'$'}{XDG_RUNTIME_DIR:-/tmp/runtime-root}"
+            mkdir -p "${'$'}XDG_RUNTIME_DIR"
+            chmod 700 "${'$'}XDG_RUNTIME_DIR" 2>/dev/null || true
+            export MOZ_FAKE_NO_SANDBOX=1
+            export MOZ_DISABLE_CONTENT_SANDBOX=1
+            export MOZ_DISABLE_GMP_SANDBOX=1
+            export MOZ_DISABLE_RDD_SANDBOX=1
+            export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+            export MOZ_DISABLE_UTILITY_SANDBOX=1
+            if [ -x /usr/bin/firefox-esr ]; then
+                exec /usr/bin/firefox-esr "${'$'}@"
+            elif [ -x /usr/bin/firefox ]; then
+                exec /usr/bin/firefox "${'$'}@"
+            elif [ -x /usr/bin/chromium ]; then
+                exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "${'$'}@"
+            else
+                echo "No browser installed in Kalidroid" >&2
+                exit 1
+            fi
+            """.trimIndent() + "\n"
+        )
+        runCatching { Os.chmod(browserWrapper.absolutePath, 0x1ED) }
+
+        if (guestPathExists("usr/bin/firefox-esr")) {
+            for (name in listOf("firefox-esr", "firefox")) {
+                val f = File(localBin, name)
+                f.writeText("#!/bin/sh\nexec /usr/local/bin/kalidroid-browser \"${'$'}@\"\n")
+                runCatching { Os.chmod(f.absolutePath, 0x1ED) }
+            }
+        }
     }
 
     private fun normalizeArchivePath(rawName: String): String {

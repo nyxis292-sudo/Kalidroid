@@ -22,7 +22,8 @@ import java.io.File
 
 data class DesktopState(
     val ready: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val status: String? = null
 )
 
 class KaliForegroundService : Service() {
@@ -44,12 +45,16 @@ class KaliForegroundService : Service() {
     private var bootRunning = false
 
     @Volatile
+    private var toolsInstallRunning = false
+
+    @Volatile
     private var lastGeometry = "720x1560"
 
     @Volatile
     private var lastDpi = 56
 
     private var watchdogJob: kotlinx.coroutines.Job? = null
+    private var toolsInstallJob: kotlinx.coroutines.Job? = null
 
     private val _state = MutableStateFlow(DesktopState(ready = false))
     val state: StateFlow<DesktopState> = _state
@@ -92,38 +97,55 @@ class KaliForegroundService : Service() {
         scope.launch {
             try {
                 if (!kaliEnv.isInstalled()) {
-                    kaliEnv.extractEmbeddedRootfs { _, _ -> }
+                    kaliEnv.extractEmbeddedRootfs { _, msg ->
+                        _state.value = DesktopState(ready = false, status = msg)
+                    }
                 } else {
                     kaliEnv.configureGuestDefaults()
                     kaliEnv.verifyProot()
                 }
 
                 if (!kaliEnv.hasDesktopPackages()) {
+                    _state.value = DesktopState(
+                        ready = false,
+                        status = "Đang cài đặt XFCE, Firefox ESR, Fastfetch & tiện ích..."
+                    )
+                    updateNotification("Đang cài đặt Desktop, Firefox & Fastfetch...")
                     val installCmd = """
                         export DEBIAN_FRONTEND=noninteractive
-                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock
+                        mkdir -p /var/lib/kalidroid
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
                         dpkg --force-confdef --force-confold --configure -a || true
                         apt-get update -y
                         apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                             kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal \
                             xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin \
                             xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common \
-                            novnc websockify x11-xserver-utils
+                            novnc websockify x11-xserver-utils \
+                            firefox-esr xdg-utils libnotify-bin \
+                            fastfetch htop git curl wget nano vim tmux zsh zsh-autosuggestions zsh-syntax-highlighting \
+                            net-tools iputils-ping dnsutils unzip p7zip-full python3 python3-pip \
+                            tree jq lsof procps ca-certificates
+                        touch /var/lib/kalidroid/base_tools_v2.done
                     """.trimIndent()
                     val (rc, out) = runGuestSync(installCmd, File(kaliEnv.logDir, "install_desktop.log"))
+                    kaliEnv.configureGuestDefaults()
                     if (rc != 0 || !kaliEnv.hasDesktopPackages()) {
                         val tail = out.lines().takeLast(8).joinToString("\n")
                         throw IllegalStateException("Cài Desktop thất bại (exit=$rc):\n$tail")
                     }
                 }
 
+                _state.value = DesktopState(ready = false, status = "Đang khởi động Kali Desktop...")
                 startDesktopInternal(geometry, dpi)
                 if (!isVncAlive()) {
                     val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(8).joinToString("\n") }.getOrDefault("")
                     throw IllegalStateException("VNC không chạy được:\n$vncLog".trim())
                 }
-                _state.value = DesktopState(ready = true, error = null)
+                _state.value = DesktopState(ready = true, error = null, status = null)
+                updateNotification("Kalidroid")
                 startWatchdog()
+                startToolsInstallIfNeeded()
             } catch (t: Throwable) {
                 runCatching {
                     kaliEnv.ensureRuntimeDirs()
@@ -140,6 +162,50 @@ class KaliForegroundService : Service() {
         lastGeometry = geometry
         if (!isVncAlive() && !bootRunning && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
             startAll(geometry, lastDpi)
+        }
+    }
+
+    private fun startToolsInstallIfNeeded() {
+        if (toolsInstallRunning || kaliEnv.hasKaliDefaultTools()) return
+        toolsInstallRunning = true
+        toolsInstallJob?.cancel()
+        toolsInstallJob = scope.launch {
+            try {
+                updateNotification("Đang cài đặt bộ công cụ Kali (kali-linux-default)...")
+                val toolsCmd = """
+                    set -o pipefail
+                    export DEBIAN_FRONTEND=noninteractive
+                    mkdir -p /var/lib/kalidroid /var/log
+                    {
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                        if command -v debconf-set-selections >/dev/null 2>&1; then
+                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+                        fi
+                        dpkg --force-confdef --force-confold --configure -a || true
+                        apt-get update -y
+                        apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-linux-default
+                        apt-get clean
+                        touch /var/lib/kalidroid/kali_default_v1.done
+                    } 2>&1 | tee /var/log/kalidroid-tools.log
+                """.trimIndent()
+                val (rc, _) = runGuestSync(toolsCmd, File(kaliEnv.logDir, "install_tools.log"))
+                if (rc == 0 && kaliEnv.hasKaliDefaultTools()) {
+                    updateNotification("Kalidroid — Đã cài đủ công cụ Kali")
+                    runCatching {
+                        runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong bộ công cụ Kali (kali-linux-default)!' >/dev/null 2>&1 || true")
+                    }
+                } else {
+                    updateNotification("Kalidroid — Cài công cụ Kali bị gián đoạn, sẽ thử lại")
+                }
+            } catch (_: Throwable) {
+                updateNotification("Kalidroid")
+            } finally {
+                toolsInstallRunning = false
+            }
         }
     }
 
@@ -240,6 +306,12 @@ unset DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 mkdir -p ${'$'}XDG_RUNTIME_DIR
 chmod 700 ${'$'}XDG_RUNTIME_DIR
+export MOZ_FAKE_NO_SANDBOX=1
+export MOZ_DISABLE_CONTENT_SANDBOX=1
+export MOZ_DISABLE_GMP_SANDBOX=1
+export MOZ_DISABLE_RDD_SANDBOX=1
+export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+export MOZ_DISABLE_UTILITY_SANDBOX=1
 if command -v dbus-launch >/dev/null 2>&1; then
     eval ${'$'}(dbus-launch --sh-syntax)
 fi
@@ -247,6 +319,57 @@ xset s off -dpms s noblank >/dev/null 2>&1 || true
 exec startxfce4
 XEOF
             chmod +x /root/.config/tigervnc/xstartup
+
+            # Configure Firefox ESR for Android proot & register as XFCE default WebBrowser
+            for pref_dir in /usr/lib/firefox-esr/browser/defaults/preferences /usr/lib/firefox-esr/defaults/pref; do
+                if [ -d "${'$'}pref_dir" ]; then
+                    cat > "${'$'}pref_dir/99-kalidroid.js" <<'FEOF'
+pref("security.sandbox.content.level", 0);
+pref("security.sandbox.gmp.level", 0);
+pref("security.sandbox.rdd.level", 0);
+pref("security.sandbox.socket.level", 0);
+pref("media.rdd-process.enabled", false);
+pref("gfx.webrender.software", true);
+FEOF
+                fi
+            done
+            if command -v update-alternatives >/dev/null 2>&1 && [ -x /usr/local/bin/kalidroid-browser ]; then
+                update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/kalidroid-browser 250 >/dev/null 2>&1 || true
+                update-alternatives --set x-www-browser /usr/local/bin/kalidroid-browser >/dev/null 2>&1 || true
+            fi
+            mkdir -p /root/.local/share/xfce4/helpers /root/.config/xfce4
+            cat > /root/.local/share/xfce4/helpers/custom-WebBrowser.desktop <<'BEOF'
+[Desktop Entry]
+NoDisplay=true
+Version=1.0
+Encoding=UTF-8
+Type=X-XFCE-Helper
+X-XFCE-Category=WebBrowser
+X-XFCE-CommandsWithParameter=/usr/local/bin/kalidroid-browser "%s"
+Icon=firefox-esr
+Name=Firefox ESR
+X-XFCE-Commands=/usr/local/bin/kalidroid-browser
+BEOF
+            if [ -f /root/.config/xfce4/helpers.rc ]; then
+                grep -v '^WebBrowser=' /root/.config/xfce4/helpers.rc > /root/.config/xfce4/helpers.rc.tmp || true
+                mv /root/.config/xfce4/helpers.rc.tmp /root/.config/xfce4/helpers.rc
+            fi
+            printf 'WebBrowser=custom-WebBrowser\n' >> /root/.config/xfce4/helpers.rc
+            cat > /root/.config/mimeapps.list <<'MEOF'
+[Default Applications]
+text/html=firefox-esr.desktop
+application/xhtml+xml=firefox-esr.desktop
+x-scheme-handler/http=firefox-esr.desktop
+x-scheme-handler/https=firefox-esr.desktop
+x-scheme-handler/about=firefox-esr.desktop
+x-scheme-handler/unknown=firefox-esr.desktop
+MEOF
+            if [ -f /etc/skel/.zshrc ] && [ ! -f /root/.zshrc ]; then
+                cp /etc/skel/.zshrc /root/.zshrc
+            fi
+            if [ -x /usr/bin/zsh ]; then
+                chsh -s /usr/bin/zsh root >/dev/null 2>&1 || true
+            fi
             if [ -d /usr/share/novnc ]; then
                 cat > /usr/share/novnc/kalidroid.html <<'HEOF'
 <!DOCTYPE html>
@@ -651,6 +774,13 @@ HEOF
         for (entry in kaliEnv.hostEnv()) {
             val idx = entry.indexOf('=')
             if (idx > 0) env[entry.substring(0, idx)] = entry.substring(idx + 1)
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification(text))
         }
     }
 

@@ -31,8 +31,11 @@ kalidroid
 # Chạy một lệnh trực tiếp trong Kali
 kalidroid exec apt update && kalidroid exec nmap --version
 
-# Cài/kiểm tra lại XFCE + VNC + noVNC bên trong Kali
+# Cài/kiểm tra lại XFCE + VNC + noVNC + Firefox ESR + Fastfetch bên trong Kali
 kalidroid setup-desktop
+
+# Cài bộ công cụ Kali mặc định (kali-linux-default) + Fastfetch
+kalidroid install-tools
 
 # Bật Desktop XFCE (VNC :5901 + noVNC http://127.0.0.1:6080/vnc.html)
 kalidroid vnc start
