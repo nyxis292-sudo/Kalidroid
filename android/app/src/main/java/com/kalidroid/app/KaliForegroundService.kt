@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 
 data class DesktopState(
     val ready: Boolean = false
@@ -38,6 +42,9 @@ class KaliForegroundService : Service() {
 
     private var vncProcess: Process? = null
     private var vncProxy: VncWebSocketProxy? = null
+    private val desktopLock = Any()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile
     private var bootRunning = false
@@ -60,6 +67,7 @@ class KaliForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         kaliEnv = KaliEnv(applicationContext)
+        acquireLocks()
         startForegroundCompat("Kalidroid")
     }
 
@@ -69,15 +77,50 @@ class KaliForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent == null && !bootRunning && !isVncAlive() && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
+            startAll(lastGeometry, lastDpi)
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        watchdogJob?.cancel()
+        toolsInstallJob?.cancel()
         stopDesktopInternal()
+        releaseLocks()
         scope.cancel()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kalidroid:service")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "kalidroid:wifi")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     @Synchronized
@@ -86,6 +129,7 @@ class KaliForegroundService : Service() {
         lastDpi = dpi
         if (isVncAlive()) {
             _state.value = DesktopState(ready = true)
+            startWatchdog()
             return
         }
         if (bootRunning) return
@@ -108,8 +152,8 @@ class KaliForegroundService : Service() {
                         mkdir -p /var/lib/kalidroid
                         rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
                         dpkg --force-confdef --force-confold --configure -a || true
-                        apt-get update -y
-                        apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                        apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                        apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                             kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal \
                             xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin \
                             xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common \
@@ -131,7 +175,7 @@ class KaliForegroundService : Service() {
                 }
 
                 startDesktopInternal(geometry, dpi)
-                if (!isVncAlive()) {
+                if (!isVncAlive() || !isVncPortListening(1500)) {
                     val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(8).joinToString("\n") }.getOrDefault("")
                     throw IllegalStateException("VNC không chạy được:\n$vncLog".trim())
                 }
@@ -153,7 +197,11 @@ class KaliForegroundService : Service() {
 
     fun ensureAlive(geometry: String) {
         lastGeometry = geometry
-        if (!isVncAlive() && !bootRunning && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
+        if (isVncAlive()) {
+            _state.value = DesktopState(ready = true)
+            return
+        }
+        if (!bootRunning && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
             startAll(geometry, lastDpi)
         }
     }
@@ -177,8 +225,8 @@ class KaliForegroundService : Service() {
                                 printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
                             fi
                             dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y
-                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-desktop-xfce wine wine64 fonts-wine cabextract box64
 
                             # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
@@ -196,7 +244,7 @@ except Exception:
     pass
 ' 2>/dev/null)"
                                 [ -n "${'$'}DLL_URL" ] || DLL_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
-                                if curl -fsSL "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
+                                if curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
                                     tar -xf /tmp/hangover_dlls.tar -C "${'$'}WINE_DLL_DIR" libarm64ecfex.dll libwow64fex.dll wowbox64.dll 2>/dev/null || true
                                     rm -f /tmp/hangover_dlls.tar
                                 fi
@@ -214,7 +262,7 @@ try:
 except Exception:
     pass
 ' 2>/dev/null)"
-                            if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
+                            if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
                                 apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
                                 rm -f /tmp/vesktop.deb
                             fi
@@ -247,8 +295,8 @@ except Exception:
                                 printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
                             fi
                             dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y
-                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-default
                             apt-get clean
                             touch /var/lib/kalidroid/kali_default_v1.done
@@ -274,11 +322,11 @@ except Exception:
                                 printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
                             fi
                             dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y
-                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-large
                             apt-get clean
-                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-everything
                             apt-get clean
                             touch /var/lib/kalidroid/kali_everything_v1.done
@@ -305,15 +353,55 @@ except Exception:
     }
 
     private fun startWatchdog() {
-        watchdogJob?.cancel()
+        if (watchdogJob?.isActive == true) return
         watchdogJob = scope.launch {
+            var probeTick = 0
+            var portFailCount = 0
             while (true) {
                 kotlinx.coroutines.delay(5000)
-                if (!bootRunning && !isVncAlive() && kaliEnv.hasDesktopPackages()) {
-                    runCatching {
-                        startDesktopInternal(lastGeometry, lastDpi)
-                        if (isVncAlive()) {
-                            _state.value = DesktopState(ready = true)
+                if (bootRunning || !kaliEnv.hasDesktopPackages()) {
+                    portFailCount = 0
+                    continue
+                }
+                val procAlive = vncProcess?.isAlive == true
+                val proxyAlive = vncProxy?.isRunning() == true
+                when {
+                    !procAlive -> {
+                        portFailCount = 0
+                        runCatching {
+                            startDesktopInternal(lastGeometry, lastDpi)
+                            if (isVncAlive()) {
+                                _state.value = DesktopState(ready = true)
+                            }
+                        }
+                    }
+                    !proxyAlive -> {
+                        portFailCount = 0
+                        runCatching {
+                            restartProxyOnly()
+                            if (isVncAlive()) {
+                                _state.value = DesktopState(ready = true)
+                            }
+                        }
+                    }
+                    else -> {
+                        probeTick++
+                        if (probeTick >= 6 || portFailCount > 0) {
+                            probeTick = 0
+                            if (isVncPortListening(1500)) {
+                                portFailCount = 0
+                            } else {
+                                portFailCount++
+                                if (portFailCount >= 3) {
+                                    portFailCount = 0
+                                    runCatching {
+                                        startDesktopInternal(lastGeometry, lastDpi)
+                                        if (isVncAlive()) {
+                                            _state.value = DesktopState(ready = true)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -322,15 +410,37 @@ except Exception:
     }
 
     fun isVncAlive(): Boolean {
-        if (vncProcess?.isAlive != true || vncProxy?.isRunning() != true) return false
-        return runCatching { java.net.Socket("127.0.0.1", 5901).use { true } }.getOrDefault(false)
+        return vncProcess?.isAlive == true && vncProxy?.isRunning() == true
+    }
+
+    private fun isVncPortListening(timeoutMs: Int = 1500): Boolean {
+        return runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", 5901), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun restartProxyOnly() {
+        synchronized(desktopLock) {
+            if (vncProcess?.isAlive != true || vncProxy?.isRunning() == true) return
+            runCatching { vncProxy?.stop() }
+            vncProxy = VncWebSocketProxy(
+                webRoot = File(kaliEnv.rootDir, "usr/share/novnc"),
+                listenPort = 6080,
+                vncHost = "127.0.0.1",
+                vncPort = 5901
+            ).apply { start() }
+        }
     }
 
     private fun startDesktopInternal(geometry: String, dpi: Int) {
-        stopDesktopInternal()
-        kaliEnv.configureGuestDefaults()
+        synchronized(desktopLock) {
+            stopDesktopInternal()
+            kaliEnv.configureGuestDefaults()
 
-        val prepScript = """
+            val prepScript = """
             set -e
             mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml /root/.config/autostart
             for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop \
@@ -415,6 +525,7 @@ if command -v dbus-launch >/dev/null 2>&1; then
     eval ${'$'}(dbus-launch --sh-syntax)
 fi
 xset s off -dpms s noblank >/dev/null 2>&1 || true
+(sleep 5 && DISPLAY=:1 xset s off -dpms s noblank >/dev/null 2>&1 || true) &
 exec startxfce4
 XEOF
             chmod +x /root/.config/tigervnc/xstartup
@@ -835,22 +946,55 @@ DEOF
     }
   });
 
+  let reconnectTimer = null;
+  function scheduleReconnect(delay) {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay);
+  }
+
   function connect() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (rfb) {
+      const prev = rfb;
+      rfb = null;
+      try { prev.disconnect(); } catch (_) {}
+    }
     try {
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
-      rfb = new RFB(screen, wsUrl);
-      rfb.scaleViewport = true;
-      rfb.resizeSession = true;
-      rfb.showDotCursor = true;
-      rfb.addEventListener('connect', () => {
+      const client = new RFB(screen, wsUrl);
+      rfb = client;
+      client.scaleViewport = true;
+      client.resizeSession = true;
+      client.showDotCursor = true;
+      client.addEventListener('connect', () => {
+        if (rfb !== client) return;
         const r = canvasRect();
         moveCursor(r.width / 2, r.height / 2);
       });
-      rfb.addEventListener('disconnect', () => setTimeout(connect, 1200));
+      client.addEventListener('disconnect', () => {
+        if (rfb !== client) return;
+        rfb = null;
+        scheduleReconnect(350);
+      });
     } catch (_) {
-      setTimeout(connect, 1200);
+      rfb = null;
+      scheduleReconnect(600);
     }
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !rfb) {
+      scheduleReconnect(100);
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    if (!rfb) scheduleReconnect(100);
+  });
   window.triggerDesktopResize = () => {
     window.dispatchEvent(new Event('resize'));
   };
@@ -877,7 +1021,12 @@ HEOF
             rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid
             Xtigervnc :1 -geometry $geometry -dpi $dpi -depth 24 -localhost -SecurityTypes None -AlwaysShared -rfbport 5901 &
             VNC_PID=${'$'}!
-            sleep 1
+            i=0
+            while [ ! -S /tmp/.X11-unix/X1 ] && [ "${'$'}i" -lt 20 ]; do
+                kill -0 "${'$'}VNC_PID" 2>/dev/null || break
+                sleep 0.5
+                i=${'$'}((i + 1))
+            done
             export DISPLAY=:1
             xset s off -dpms s noblank >/dev/null 2>&1 || true
             /bin/sh /root/.config/tigervnc/xstartup &
@@ -890,24 +1039,24 @@ HEOF
         )
 
         var portWait = 0
-        while (portWait < 24) {
-            val listening = runCatching {
-                java.net.Socket("127.0.0.1", 5901).use { true }
-            }.getOrDefault(false)
-            if (listening) break
+        while (portWait < 40) {
+            if (isVncPortListening(500)) break
             if (vncProcess?.isAlive != true) break
             Thread.sleep(500)
             portWait++
         }
+        }
     }
 
     private fun stopDesktopInternal() {
-        runCatching { vncProxy?.stop() }
-        vncProxy = null
-        runCatching { vncProcess?.destroyForcibly() }
-        vncProcess = null
-        runCatching {
-            runGuestSync("pkill -9 -f '[X]tigervnc :1' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true")
+        synchronized(desktopLock) {
+            runCatching { vncProxy?.stop() }
+            vncProxy = null
+            runCatching { vncProcess?.destroyForcibly() }
+            vncProcess = null
+            runCatching {
+                runGuestSync("pkill -9 -f '[X]tigervnc :1' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true")
+            }
         }
     }
 
@@ -918,12 +1067,32 @@ HEOF
         pb.redirectErrorStream(true)
         val p = pb.start()
         runCatching { p.outputStream.close() }
-        val text = p.inputStream.bufferedReader().readText()
-        if (logFile != null) {
-            runCatching { logFile.writeText(text) }
+        val tailLines = ArrayDeque<String>(64)
+        logFile?.parentFile?.mkdirs()
+        val logWriter = logFile?.let { runCatching { it.bufferedWriter() }.getOrNull() }
+        try {
+            p.inputStream.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (logWriter != null) {
+                        runCatching {
+                            logWriter.write(line)
+                            logWriter.newLine()
+                        }
+                    }
+                    if (tailLines.size >= 64) {
+                        tailLines.removeFirst()
+                    }
+                    tailLines.addLast(line)
+                    line = reader.readLine()
+                }
+            }
+        } finally {
+            runCatching { logWriter?.flush() }
+            runCatching { logWriter?.close() }
         }
         val rc = p.waitFor()
-        return rc to text
+        return rc to tailLines.joinToString("\n")
     }
 
     private fun startGuestBackground(guestCmd: List<String>, logFile: File): Process {

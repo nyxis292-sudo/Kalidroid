@@ -7,11 +7,15 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class VncWebSocketProxy(
@@ -23,6 +27,7 @@ class VncWebSocketProxy(
     @Volatile
     private var running = false
     private var serverSocket: ServerSocket? = null
+    private val activeSockets = Collections.synchronizedSet(HashSet<Socket>())
 
     fun isRunning(): Boolean = running && serverSocket?.isClosed == false
 
@@ -32,7 +37,7 @@ class VncWebSocketProxy(
         running = true
         val ss = ServerSocket().apply {
             reuseAddress = true
-            bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort))
+            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort))
         }
         serverSocket = ss
 
@@ -55,11 +60,18 @@ class VncWebSocketProxy(
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
+        val snapshot = synchronized(activeSockets) { activeSockets.toList() }
+        for (s in snapshot) {
+            runCatching { s.close() }
+        }
+        activeSockets.clear()
     }
 
     private fun handleClient(client: Socket) {
+        activeSockets.add(client)
         try {
             client.tcpNoDelay = true
+            client.keepAlive = true
             val rawIn = BufferedInputStream(client.getInputStream(), 16384)
             val rawOut = client.getOutputStream()
 
@@ -87,6 +99,7 @@ class VncWebSocketProxy(
             }
         } catch (_: Throwable) {
         } finally {
+            activeSockets.remove(client)
             runCatching { client.close() }
         }
     }
@@ -140,6 +153,24 @@ class VncWebSocketProxy(
         out.flush()
     }
 
+    private fun connectVncWithRetry(): Socket {
+        var lastErr: Throwable? = null
+        for (attempt in 0 until 8) {
+            if (!running) break
+            try {
+                return Socket().apply {
+                    tcpNoDelay = true
+                    keepAlive = true
+                    connect(InetSocketAddress(vncHost, vncPort), 1500)
+                }
+            } catch (t: Throwable) {
+                lastErr = t
+                if (attempt < 7) Thread.sleep(200)
+            }
+        }
+        throw lastErr ?: java.io.IOException("Unable to connect to VNC $vncHost:$vncPort")
+    }
+
     private fun bridgeWebSocket(
         wsSocket: Socket,
         wsIn: InputStream,
@@ -147,6 +178,10 @@ class VncWebSocketProxy(
         wsKey: String,
         subProto: String?
     ) {
+        val vncSocket = connectVncWithRetry()
+        activeSockets.add(vncSocket)
+        val stopLatch = CountDownLatch(1)
+
         val acceptRaw = (wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(StandardCharsets.US_ASCII)
         val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest(acceptRaw))
 
@@ -165,10 +200,24 @@ class VncWebSocketProxy(
         wsOut.write(resp.toString().toByteArray(StandardCharsets.US_ASCII))
         wsOut.flush()
 
-        val vncSocket = Socket(vncHost, vncPort).apply { tcpNoDelay = true }
         val vncIn = vncSocket.getInputStream()
         val vncOut = vncSocket.getOutputStream()
         val wsWriteLock = Any()
+
+        val pingThread = thread(isDaemon = true, name = "kalidroid-vnc-ping") {
+            try {
+                while (running && !wsSocket.isClosed && !vncSocket.isClosed) {
+                    if (stopLatch.await(20, TimeUnit.SECONDS)) break
+                    if (!running || wsSocket.isClosed || vncSocket.isClosed) break
+                    synchronized(wsWriteLock) {
+                        writeWsFrame(wsOut, 0x9, ByteArray(0), 0)
+                    }
+                }
+            } catch (_: Throwable) {
+                runCatching { wsSocket.close() }
+                runCatching { vncSocket.close() }
+            }
+        }
 
         val t = thread(isDaemon = true, name = "kalidroid-vnc-tcp2ws") {
             try {
@@ -183,6 +232,7 @@ class VncWebSocketProxy(
                 }
             } catch (_: Throwable) {
             } finally {
+                stopLatch.countDown()
                 runCatching { wsSocket.close() }
                 runCatching { vncSocket.close() }
             }
@@ -236,9 +286,12 @@ class VncWebSocketProxy(
             }
         } catch (_: Throwable) {
         } finally {
+            stopLatch.countDown()
+            activeSockets.remove(vncSocket)
             runCatching { vncSocket.close() }
             runCatching { wsSocket.close() }
             t.join(500)
+            pingThread.join(500)
         }
     }
 

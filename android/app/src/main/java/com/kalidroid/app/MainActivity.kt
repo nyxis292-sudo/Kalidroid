@@ -15,9 +15,13 @@ import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -94,17 +98,7 @@ class MainActivity : AppCompatActivity() {
         desktopWebView = findViewById(R.id.desktopWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
 
-        desktopWebView.setBackgroundColor(Color.BLACK)
-        desktopWebView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        }
-        desktopWebView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
-        desktopWebView.webViewClient = WebViewClient()
+        configureWebView(desktopWebView)
 
         requestRequiredPermissions()
         AppUpdater.checkInBackground(this)
@@ -121,7 +115,64 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         applyFullscreen()
+        desktopWebView.onResume()
+        desktopWebView.resumeTimers()
         kaliService?.ensureAlive(computePhoneGeometry())
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView(wv: WebView) {
+        wv.setBackgroundColor(Color.BLACK)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        wv.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+        wv.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    desktopLoaded = false
+                    wv.postDelayed({
+                        if (!isFinishing && !isDestroyed && !desktopLoaded && kaliService?.state?.value?.ready == true) {
+                            desktopLoaded = true
+                            desktopWebView.loadUrl("http://localhost:6080/kalidroid.html")
+                        }
+                    }, 500L)
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                val parent = desktopWebView.parent as? ViewGroup ?: return true
+                val lp = desktopWebView.layoutParams
+                val idx = parent.indexOfChild(desktopWebView)
+                parent.removeView(desktopWebView)
+                runCatching { desktopWebView.destroy() }
+
+                val fresh = WebView(this@MainActivity)
+                fresh.id = R.id.desktopWebView
+                configureWebView(fresh)
+                parent.addView(fresh, idx.coerceAtLeast(0), lp)
+                desktopWebView = fresh
+                desktopLoaded = false
+                if (kaliService?.state?.value?.ready == true) {
+                    desktopLoaded = true
+                    desktopWebView.loadUrl("http://localhost:6080/kalidroid.html")
+                }
+                return true
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
