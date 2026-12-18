@@ -108,9 +108,9 @@ class KaliForegroundService : Service() {
                 if (!kaliEnv.hasDesktopPackages()) {
                     _state.value = DesktopState(
                         ready = false,
-                        status = "Đang cài đặt XFCE, Firefox ESR, Fastfetch & tiện ích..."
+                        status = "Đang cài đặt XFCE, Firefox ESR, App Store & Fastfetch..."
                     )
-                    updateNotification("Đang cài đặt Desktop, Firefox & Fastfetch...")
+                    updateNotification("Đang cài đặt Desktop, Firefox, App Store & Fastfetch...")
                     val installCmd = """
                         export DEBIAN_FRONTEND=noninteractive
                         mkdir -p /var/lib/kalidroid
@@ -123,10 +123,12 @@ class KaliForegroundService : Service() {
                             xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common \
                             novnc websockify x11-xserver-utils \
                             firefox-esr xdg-utils libnotify-bin \
+                            gdebi synaptic file-roller thunar-archive-plugin zenity \
+                            libgl1-mesa-dri mesa-utils \
                             fastfetch htop git curl wget nano vim tmux zsh zsh-autosuggestions zsh-syntax-highlighting \
                             net-tools iputils-ping dnsutils unzip p7zip-full python3 python3-pip \
                             tree jq lsof procps ca-certificates
-                        touch /var/lib/kalidroid/base_tools_v2.done
+                        touch /var/lib/kalidroid/base_tools_v3.done
                     """.trimIndent()
                     val (rc, out) = runGuestSync(installCmd, File(kaliEnv.logDir, "install_desktop.log"))
                     kaliEnv.configureGuestDefaults()
@@ -166,40 +168,107 @@ class KaliForegroundService : Service() {
     }
 
     private fun startToolsInstallIfNeeded() {
-        if (toolsInstallRunning || kaliEnv.hasKaliDefaultTools()) return
+        if (toolsInstallRunning || (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools())) return
         toolsInstallRunning = true
         toolsInstallJob?.cancel()
         toolsInstallJob = scope.launch {
             try {
-                updateNotification("Đang cài đặt bộ công cụ Kali (kali-linux-default)...")
-                val toolsCmd = """
-                    set -o pipefail
-                    export DEBIAN_FRONTEND=noninteractive
-                    mkdir -p /var/lib/kalidroid /var/log
-                    {
-                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                        if command -v debconf-set-selections >/dev/null 2>&1; then
-                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
-                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
-                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
-                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
-                        fi
-                        dpkg --force-confdef --force-confold --configure -a || true
-                        apt-get update -y
-                        apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                            kali-linux-default
-                        apt-get clean
-                        touch /var/lib/kalidroid/kali_default_v1.done
-                    } 2>&1 | tee /var/log/kalidroid-tools.log
-                """.trimIndent()
-                val (rc, _) = runGuestSync(toolsCmd, File(kaliEnv.logDir, "install_tools.log"))
-                if (rc == 0 && kaliEnv.hasKaliDefaultTools()) {
-                    updateNotification("Kalidroid — Đã cài đủ công cụ Kali")
-                    runCatching {
-                        runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong bộ công cụ Kali (kali-linux-default)!' >/dev/null 2>&1 || true")
+                if (!kaliEnv.hasDesktopApps()) {
+                    updateNotification("Đang cài Wine (.exe), Box64 & Discord (Vesktop)...")
+                    val appsCmd = """
+                        set -o pipefail
+                        export DEBIAN_FRONTEND=noninteractive
+                        mkdir -p /var/lib/kalidroid /var/log
+                        {
+                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                            dpkg --force-confdef --force-confold --configure -a || true
+                            apt-get update -y
+                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                                wine wine64 fonts-wine cabextract box64
+
+                            # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
+                            WINE_DLL_DIR="${'$'}(find /usr/lib -type d -name 'aarch64-windows' 2>/dev/null | head -n 1)"
+                            if [ -n "${'$'}WINE_DLL_DIR" ]; then
+                                DLL_URL="${'$'}(python3 -c '
+import json, urllib.request
+try:
+    data = json.loads(urllib.request.urlopen("https://api.github.com/repos/AndreRH/hangover/releases/latest", timeout=15).read())
+    for a in data.get("assets", []):
+        if a.get("name", "").endswith("_dlls.tar"):
+            print(a["browser_download_url"])
+            break
+except Exception:
+    pass
+' 2>/dev/null)"
+                                [ -n "${'$'}DLL_URL" ] || DLL_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
+                                if curl -fsSL "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
+                                    tar -xf /tmp/hangover_dlls.tar -C "${'$'}WINE_DLL_DIR" libarm64ecfex.dll libwow64fex.dll wowbox64.dll 2>/dev/null || true
+                                    rm -f /tmp/hangover_dlls.tar
+                                fi
+                            fi
+
+                            # Install Vesktop (native ARM64 Discord client)
+                            VESKTOP_URL="${'$'}(python3 -c '
+import json, urllib.request
+try:
+    data = json.loads(urllib.request.urlopen("https://api.github.com/repos/Vencord/Vesktop/releases/latest", timeout=15).read())
+    for a in data.get("assets", []):
+        if a.get("name", "").endswith("_arm64.deb"):
+            print(a["browser_download_url"])
+            break
+except Exception:
+    pass
+' 2>/dev/null)"
+                            if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
+                                apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
+                                rm -f /tmp/vesktop.deb
+                            fi
+
+                            apt-get clean
+                            touch /var/lib/kalidroid/desktop_apps_v1.done
+                        } 2>&1 | tee /var/log/kalidroid-apps.log
+                    """.trimIndent()
+                    val (rcApps, _) = runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
+                    if (rcApps == 0 && kaliEnv.hasDesktopApps()) {
+                        runCatching {
+                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài xong Wine (.exe), Box64 & Discord (Vesktop)!' >/dev/null 2>&1 || true")
+                        }
                     }
-                } else {
-                    updateNotification("Kalidroid — Cài công cụ Kali bị gián đoạn, sẽ thử lại")
+                }
+
+                if (!kaliEnv.hasKaliDefaultTools()) {
+                    updateNotification("Đang cài đặt bộ công cụ Kali (kali-linux-default)...")
+                    val toolsCmd = """
+                        set -o pipefail
+                        export DEBIAN_FRONTEND=noninteractive
+                        mkdir -p /var/lib/kalidroid /var/log
+                        {
+                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                            if command -v debconf-set-selections >/dev/null 2>&1; then
+                                printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+                                printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+                                printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+                                printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+                            fi
+                            dpkg --force-confdef --force-confold --configure -a || true
+                            apt-get update -y
+                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                                kali-linux-default
+                            apt-get clean
+                            touch /var/lib/kalidroid/kali_default_v1.done
+                        } 2>&1 | tee /var/log/kalidroid-tools.log
+                    """.trimIndent()
+                    val (rc, _) = runGuestSync(toolsCmd, File(kaliEnv.logDir, "install_tools.log"))
+                    if (rc == 0 && kaliEnv.hasKaliDefaultTools()) {
+                        updateNotification("Kalidroid — Đã cài đủ công cụ Kali & Apps")
+                        runCatching {
+                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong bộ công cụ Kali (kali-linux-default)!' >/dev/null 2>&1 || true")
+                        }
+                    } else {
+                        updateNotification("Kalidroid — Cài công cụ Kali bị gián đoạn, sẽ thử lại")
+                    }
+                } else if (kaliEnv.hasDesktopApps()) {
+                    updateNotification("Kalidroid")
                 }
             } catch (_: Throwable) {
                 updateNotification("Kalidroid")
@@ -312,6 +381,9 @@ export MOZ_DISABLE_GMP_SANDBOX=1
 export MOZ_DISABLE_RDD_SANDBOX=1
 export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
 export MOZ_DISABLE_UTILITY_SANDBOX=1
+export ELECTRON_DISABLE_SANDBOX=1
+export WINEPREFIX=/root/.wine
+export WINEDEBUG=-all
 if command -v dbus-launch >/dev/null 2>&1; then
     eval ${'$'}(dbus-launch --sh-syntax)
 fi
@@ -363,7 +435,75 @@ x-scheme-handler/http=firefox-esr.desktop
 x-scheme-handler/https=firefox-esr.desktop
 x-scheme-handler/about=firefox-esr.desktop
 x-scheme-handler/unknown=firefox-esr.desktop
+application/vnd.debian.binary-package=gdebi.desktop
+application/x-deb=gdebi.desktop
+application/x-ms-dos-executable=kalidroid-exe.desktop
+application/x-msdownload=kalidroid-exe.desktop
+application/x-msi=kalidroid-exe.desktop
+application/x-dosexec=kalidroid-exe.desktop
 MEOF
+            mkdir -p /root/.local/share/applications
+            cat > /root/.local/share/applications/synaptic.desktop <<'SEOF'
+[Desktop Entry]
+Name=Synaptic Package Manager
+GenericName=Package Manager
+Comment=Install, remove and upgrade software packages
+Exec=/usr/sbin/synaptic
+Icon=synaptic
+Terminal=false
+Type=Application
+Categories=PackageManager;GTK;System;Settings;
+SEOF
+            cat > /root/.local/share/applications/gdebi.desktop <<'GEOF'
+[Desktop Entry]
+Name=GDebi Package Installer
+GenericName=Package Installer
+Comment=Install and view software packages (.deb)
+Exec=/usr/bin/gdebi-gtk %f
+Icon=gdebi
+Terminal=false
+Type=Application
+Categories=System;
+MimeType=application/vnd.debian.binary-package;application/x-deb;
+GEOF
+            cat > /root/.local/share/applications/kalidroid-exe.desktop <<'EEOF'
+[Desktop Entry]
+Name=Run Windows App (Wine)
+Comment=Execute .exe or .msi files with Wine
+Exec=/usr/local/bin/kalidroid-run-exe %f
+Icon=wine
+Terminal=false
+Type=Application
+NoDisplay=true
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/x-dosexec;
+EEOF
+            if [ -x /usr/bin/vesktop ] || [ -x /opt/Vesktop/vesktop ]; then
+                rm -f /root/.local/share/applications/discord-web.desktop
+                cat > /root/.local/share/applications/vesktop.desktop <<'VEOF'
+[Desktop Entry]
+Name=Discord (Vesktop)
+Comment=Discord client for Linux ARM64
+Exec=/usr/local/bin/vesktop %U
+Icon=vesktop
+Terminal=false
+Type=Application
+Categories=Network;InstantMessaging;Chat;
+VEOF
+            else
+                cat > /root/.local/share/applications/discord-web.desktop <<'DEOF'
+[Desktop Entry]
+Name=Discord (Web)
+Comment=Open Discord in Firefox ESR
+Exec=/usr/local/bin/kalidroid-browser https://discord.com/app
+Icon=web-browser
+Terminal=false
+Type=Application
+Categories=Network;InstantMessaging;Chat;
+DEOF
+            fi
+            if command -v update-desktop-database >/dev/null 2>&1; then
+                update-desktop-database /root/.local/share/applications >/dev/null 2>&1 || true
+            fi
             if [ -f /etc/skel/.zshrc ] && [ ! -f /root/.zshrc ]; then
                 cp /etc/skel/.zshrc /root/.zshrc
             fi

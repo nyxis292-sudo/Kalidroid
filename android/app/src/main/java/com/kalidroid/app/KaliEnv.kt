@@ -43,7 +43,13 @@ class KaliEnv(private val context: Context) {
             File(rootDir, "usr/share/novnc/vnc.html").exists() &&
             (guestPathExists("usr/bin/firefox-esr") || guestPathExists("usr/bin/firefox")) &&
             guestPathExists("usr/bin/fastfetch") &&
-            File(rootDir, "var/lib/kalidroid/base_tools_v2.done").exists()
+            guestPathExists("usr/bin/gdebi-gtk") &&
+            guestPathExists("usr/sbin/synaptic") &&
+            File(rootDir, "var/lib/kalidroid/base_tools_v3.done").exists()
+    }
+
+    fun hasDesktopApps(): Boolean {
+        return File(rootDir, "var/lib/kalidroid/desktop_apps_v1.done").exists()
     }
 
     fun hasKaliDefaultTools(): Boolean {
@@ -208,6 +214,9 @@ class KaliEnv(private val context: Context) {
             export MOZ_DISABLE_RDD_SANDBOX=1
             export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
             export MOZ_DISABLE_UTILITY_SANDBOX=1
+            export ELECTRON_DISABLE_SANDBOX=1
+            export WINEPREFIX=/root/.wine
+            export WINEDEBUG=-all
             """.trimIndent() + "\n"
         )
 
@@ -262,6 +271,92 @@ class KaliEnv(private val context: Context) {
                 runCatching { Os.chmod(f.absolutePath, 0x1ED) }
             }
         }
+
+        val pkexecWrapper = File(localBin, "pkexec")
+        pkexecWrapper.writeText(
+            """
+            #!/bin/sh
+            if [ "${'$'}(id -u)" = "0" ]; then
+                while [ "${'$'}#" -gt 0 ]; do
+                    case "${'$'}1" in
+                        --disable-internal-agent|--keep-cwd) shift ;;
+                        --user) shift 2 ;;
+                        --) shift; break ;;
+                        -*) shift ;;
+                        *) break ;;
+                    esac
+                done
+                if [ "${'$'}#" -gt 0 ]; then
+                    exec "${'$'}@"
+                fi
+            fi
+            exec /usr/bin/pkexec "${'$'}@"
+            """.trimIndent() + "\n"
+        )
+        runCatching { Os.chmod(pkexecWrapper.absolutePath, 0x1ED) }
+
+        val synapticWrapper = File(localBin, "synaptic-pkexec")
+        synapticWrapper.writeText("#!/bin/sh\nexec /usr/sbin/synaptic \"${'$'}@\"\n")
+        runCatching { Os.chmod(synapticWrapper.absolutePath, 0x1ED) }
+
+        val vesktopWrapper = File(localBin, "vesktop")
+        vesktopWrapper.writeText(
+            """
+            #!/bin/sh
+            export HOME="${'$'}{HOME:-/root}"
+            export DISPLAY="${'$'}{DISPLAY:-:1}"
+            export XDG_RUNTIME_DIR="${'$'}{XDG_RUNTIME_DIR:-/tmp/runtime-root}"
+            mkdir -p "${'$'}XDG_RUNTIME_DIR"
+            chmod 700 "${'$'}XDG_RUNTIME_DIR" 2>/dev/null || true
+            export ELECTRON_DISABLE_SANDBOX=1
+            if [ -x /usr/bin/vesktop ]; then
+                exec /usr/bin/vesktop --no-sandbox --disable-dev-shm-usage --disable-gpu "${'$'}@"
+            elif [ -x /opt/Vesktop/vesktop ]; then
+                exec /opt/Vesktop/vesktop --no-sandbox --disable-dev-shm-usage --disable-gpu "${'$'}@"
+            else
+                exec /usr/local/bin/kalidroid-browser "https://discord.com/app"
+            fi
+            """.trimIndent() + "\n"
+        )
+        runCatching { Os.chmod(vesktopWrapper.absolutePath, 0x1ED) }
+
+        val exeRunner = File(localBin, "kalidroid-run-exe")
+        exeRunner.writeText(
+            """
+            #!/bin/sh
+            export HOME="${'$'}{HOME:-/root}"
+            export DISPLAY="${'$'}{DISPLAY:-:1}"
+            export WINEPREFIX="${'$'}{WINEPREFIX:-/root/.wine}"
+            export WINEDEBUG="${'$'}{WINEDEBUG:--all}"
+            TARGET="${'$'}1"
+            if [ -z "${'$'}TARGET" ]; then
+                echo "Usage: kalidroid-run-exe <file.exe|file.msi>" >&2
+                exit 1
+            fi
+            if ! command -v wine >/dev/null 2>&1; then
+                if command -v zenity >/dev/null 2>&1; then
+                    zenity --info --title="Kalidroid" --text="Wine đang được cài đặt ở nền. Vui lòng đợi vài phút rồi mở lại tệp." 2>/dev/null || true
+                fi
+                exit 1
+            fi
+            if [ ! -f "${'$'}WINEPREFIX/.kalidroid_wow64_reg" ] && find /usr/lib -name 'libwow64fex.dll' 2>/dev/null | grep -q .; then
+                mkdir -p "${'$'}WINEPREFIX"
+                wineboot -u >/dev/null 2>&1 || true
+                wine reg add 'HKLM\Software\Microsoft\Wow64\x86' /ve /t REG_SZ /d 'libwow64fex.dll' /f >/dev/null 2>&1 || true
+                wine reg add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /t REG_SZ /d 'wowbox64.dll' /f >/dev/null 2>&1 || true
+                touch "${'$'}WINEPREFIX/.kalidroid_wow64_reg" 2>/dev/null || true
+            fi
+            case "${'$'}TARGET" in
+                *.msi|*.MSI)
+                    exec wine msiexec /i "${'$'}TARGET"
+                    ;;
+                *)
+                    exec wine "${'$'}TARGET"
+                    ;;
+            esac
+            """.trimIndent() + "\n"
+        )
+        runCatching { Os.chmod(exeRunner.absolutePath, 0x1ED) }
     }
 
     private fun normalizeArchivePath(rawName: String): String {
