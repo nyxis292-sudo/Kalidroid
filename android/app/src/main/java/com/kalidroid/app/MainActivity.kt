@@ -32,6 +32,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -41,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var kaliService: KaliForegroundService? = null
     private var bound = false
     private var desktopLoaded = false
+    private var observeJob: Job? = null
 
     private lateinit var desktopWebView: WebView
     private lateinit var loadingOverlay: View
@@ -92,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyFullscreen()
         setContentView(R.layout.activity_main)
 
@@ -214,7 +217,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun observeState() {
         val svc = kaliService ?: return
-        lifecycleScope.launch {
+        observeJob?.cancel()
+        observeJob = lifecycleScope.launch {
             svc.state.collectLatest { st ->
                 if (st.ready) {
                     loadingOverlay.visibility = View.GONE

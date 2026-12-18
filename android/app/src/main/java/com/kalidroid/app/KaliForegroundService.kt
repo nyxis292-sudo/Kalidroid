@@ -3,7 +3,6 @@ package com.kalidroid.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -68,7 +67,7 @@ class KaliForegroundService : Service() {
         super.onCreate()
         kaliEnv = KaliEnv(applicationContext)
         acquireLocks()
-        startForegroundCompat("Kalidroid")
+        startForegroundCompat()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -146,9 +145,10 @@ class KaliForegroundService : Service() {
                 }
 
                 if (!kaliEnv.hasDesktopPackages()) {
-                    updateNotification("Đang cài đặt Desktop, Firefox, App Store & Fastfetch...")
                     val installCmd = """
                         export DEBIAN_FRONTEND=noninteractive
+                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
+                        export ZSTD_NBTHREADS=1
                         mkdir -p /var/lib/kalidroid
                         rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
                         dpkg --force-confdef --force-confold --configure -a || true
@@ -180,7 +180,6 @@ class KaliForegroundService : Service() {
                     throw IllegalStateException("VNC không chạy được:\n$vncLog".trim())
                 }
                 _state.value = DesktopState(ready = true)
-                updateNotification("Kalidroid")
                 startWatchdog()
                 startToolsInstallIfNeeded()
             } catch (t: Throwable) {
@@ -213,10 +212,12 @@ class KaliForegroundService : Service() {
         toolsInstallJob = scope.launch {
             try {
                 if (!kaliEnv.hasDesktopApps()) {
-                    updateNotification("Đang cài Kali Desktop XFCE, Wine, Box64 & Discord...")
                     val appsCmd = """
                         set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
+                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
+                        export ZSTD_NBTHREADS=1
+                        export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
                         {
@@ -224,9 +225,9 @@ class KaliForegroundService : Service() {
                             if command -v debconf-set-selections >/dev/null 2>&1; then
                                 printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
                             fi
-                            dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
+                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-desktop-xfce wine wine64 fonts-wine cabextract box64
 
                             # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
@@ -263,7 +264,7 @@ except Exception:
     pass
 ' 2>/dev/null)"
                             if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
-                                apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
+                                nice -n 19 apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
                                 rm -f /tmp/vesktop.deb
                             fi
 
@@ -271,19 +272,16 @@ except Exception:
                             touch /var/lib/kalidroid/desktop_apps_v2.done
                         } 2>&1 | tee /var/log/kalidroid-apps.log
                     """.trimIndent()
-                    val (rcApps, _) = runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
-                    if (rcApps == 0 && kaliEnv.hasDesktopApps()) {
-                        runCatching {
-                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài xong Kali Desktop XFCE, Wine, Box64 & Discord!' >/dev/null 2>&1 || true")
-                        }
-                    }
+                    runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
                 }
 
                 if (!kaliEnv.hasKaliDefaultTools()) {
-                    updateNotification("Đang cài đặt kali-linux-default...")
                     val defaultCmd = """
                         set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
+                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
+                        export ZSTD_NBTHREADS=1
+                        export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
                         {
@@ -294,9 +292,9 @@ except Exception:
                                 printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
                                 printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
                             fi
-                            dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
+                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-default
                             apt-get clean
                             touch /var/lib/kalidroid/kali_default_v1.done
@@ -306,10 +304,12 @@ except Exception:
                 }
 
                 if (!kaliEnv.hasKaliEverything()) {
-                    updateNotification("Đang cài toàn bộ công cụ Kali (kali-linux-everything)...")
                     val everythingCmd = """
                         set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
+                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
+                        export ZSTD_NBTHREADS=1
+                        export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
                         {
@@ -321,31 +321,20 @@ except Exception:
                                 printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
                                 printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
                             fi
-                            dpkg --force-confdef --force-confold --configure -a || true
-                            apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
+                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-large
                             apt-get clean
-                            apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                                 kali-linux-everything
                             apt-get clean
                             touch /var/lib/kalidroid/kali_everything_v1.done
                         } 2>&1 | tee -a /var/log/kalidroid-tools.log
                     """.trimIndent()
-                    val (rcAll, _) = runGuestSync(everythingCmd, File(kaliEnv.logDir, "install_everything.log"))
-                    if (rcAll == 0 && kaliEnv.hasKaliEverything()) {
-                        updateNotification("Kalidroid — Đã cài đủ toàn bộ Kali Linux")
-                        runCatching {
-                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong toàn bộ tính năng & công cụ Kali Linux (kali-linux-everything)!' >/dev/null 2>&1 || true")
-                        }
-                    } else {
-                        updateNotification("Kalidroid — Cài kali-linux-everything bị gián đoạn, sẽ thử lại")
-                    }
-                } else if (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools()) {
-                    updateNotification("Kalidroid")
+                    runGuestSync(everythingCmd, File(kaliEnv.logDir, "install_everything.log"))
                 }
             } catch (_: Throwable) {
-                updateNotification("Kalidroid")
             } finally {
                 toolsInstallRunning = false
             }
@@ -355,19 +344,13 @@ except Exception:
     private fun startWatchdog() {
         if (watchdogJob?.isActive == true) return
         watchdogJob = scope.launch {
-            var probeTick = 0
-            var portFailCount = 0
             while (true) {
                 kotlinx.coroutines.delay(5000)
-                if (bootRunning || !kaliEnv.hasDesktopPackages()) {
-                    portFailCount = 0
-                    continue
-                }
+                if (bootRunning || !kaliEnv.hasDesktopPackages()) continue
                 val procAlive = vncProcess?.isAlive == true
                 val proxyAlive = vncProxy?.isRunning() == true
                 when {
                     !procAlive -> {
-                        portFailCount = 0
                         runCatching {
                             startDesktopInternal(lastGeometry, lastDpi)
                             if (isVncAlive()) {
@@ -376,31 +359,10 @@ except Exception:
                         }
                     }
                     !proxyAlive -> {
-                        portFailCount = 0
                         runCatching {
                             restartProxyOnly()
                             if (isVncAlive()) {
                                 _state.value = DesktopState(ready = true)
-                            }
-                        }
-                    }
-                    else -> {
-                        probeTick++
-                        if (probeTick >= 6 || portFailCount > 0) {
-                            probeTick = 0
-                            if (isVncPortListening(1500)) {
-                                portFailCount = 0
-                            } else {
-                                portFailCount++
-                                if (portFailCount >= 3) {
-                                    portFailCount = 0
-                                    runCatching {
-                                        startDesktopInternal(lastGeometry, lastDpi)
-                                        if (isVncAlive()) {
-                                            _state.value = DesktopState(ready = true)
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -442,14 +404,17 @@ except Exception:
 
             val prepScript = """
             set -e
-            mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml /root/.config/autostart
-            for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop \
+            mkdir -p /root/.config/tigervnc /root/.config/xfce4/xfconf/xfce-perchannel-xml /root/.config/autostart /root/.local/share/dbus-1/services
+            for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop xscreensaver.desktop \
                      nm-applet.desktop xiccd.desktop polkit-mate-authentication-agent-1.desktop \
                      at-spi-dbus-bus.desktop blueman.desktop pulseaudio.desktop \
                      pipewire.desktop pipewire-pulse.desktop wireplumber.desktop \
                      gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop \
                      print-applet.desktop update-notifier.desktop; do
                 printf '[Desktop Entry]\nHidden=true\n' > "/root/.config/autostart/${'$'}s"
+            done
+            for ds in org.xfce.ScreenSaver org.freedesktop.ScreenSaver org.mate.ScreenSaver; do
+                printf '[D-BUS Service]\nName=%s\nExec=/bin/true\n' "${'$'}ds" > "/root/.local/share/dbus-1/services/${'$'}ds.service"
             done
             rm -rf /root/.vnc
             ln -sfn .config/tigervnc /root/.vnc
@@ -459,6 +424,35 @@ except Exception:
                 mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
                 touch /root/.config/xfce4/.kalidroid_kali_theme
             fi
+            cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml <<'XSEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="saver" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+    <property name="idle-activation" type="empty">
+      <property name="enabled" type="bool" value="false"/>
+    </property>
+  </property>
+  <property name="lock" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+  </property>
+</channel>
+XSEOF
+            cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml <<'XPEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="blank-on-battery" type="int" value="0"/>
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
+    <property name="dpms-on-ac-off" type="uint" value="0"/>
+    <property name="dpms-on-battery-sleep" type="uint" value="0"/>
+    <property name="dpms-on-battery-off" type="uint" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+  </property>
+</channel>
+XPEOF
             if [ ! -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
                 cp /etc/xdg/xfce4/panel/default.xml /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
             fi
@@ -526,7 +520,10 @@ if command -v dbus-launch >/dev/null 2>&1; then
 fi
 xset s off -dpms s noblank >/dev/null 2>&1 || true
 (sleep 5 && DISPLAY=:1 xset s off -dpms s noblank >/dev/null 2>&1 || true) &
-exec startxfce4
+while xset q >/dev/null 2>&1; do
+    startxfce4
+    sleep 1
+done
 XEOF
             chmod +x /root/.config/tigervnc/xstartup
 
@@ -1113,51 +1110,37 @@ HEOF
         }
     }
 
-    private fun updateNotification(text: String) {
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIF_ID, buildNotification(text))
-        }
-    }
-
-    private fun startForegroundCompat(text: String) {
+    private fun startForegroundCompat() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { nm.deleteNotificationChannel("kalidroid_service") }
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Kalidroid",
-                NotificationManager.IMPORTANCE_LOW
-            )
+                " ",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+            }
             nm.createNotificationChannel(ch)
         }
-        startForeground(NOTIF_ID, buildNotification(text))
+        startForeground(NOTIF_ID, buildEmptyForegroundNotification())
     }
 
-    private fun buildNotification(text: String): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, KaliForegroundService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun buildEmptyForegroundNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Kalidroid")
-            .setContentText(text)
             .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .setOngoing(true)
-            .setContentIntent(openIntent)
-            .addAction(0, "Stop", stopIntent)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .build()
     }
 
     companion object {
-        private const val CHANNEL_ID = "kalidroid_service"
+        private const val CHANNEL_ID = "kalidroid_bg"
         private const val NOTIF_ID = 1001
         const val ACTION_STOP = "com.kalidroid.app.STOP"
     }
