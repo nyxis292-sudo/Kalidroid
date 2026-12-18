@@ -22,8 +22,6 @@ class KaliEnv(private val context: Context) {
     val nativeDir: String = context.applicationInfo.nativeLibraryDir
 
     val prootBin: String get() = "$nativeDir/libproot.so"
-    val tarBin: String get() = "$nativeDir/libtar.so"
-    val xzBin: String get() = "$nativeDir/libxz.so"
     val prootLoader: String get() = "$nativeDir/libproot_loader.so"
     val prootLoader32: String get() = "$nativeDir/libproot_loader32.so"
 
@@ -49,11 +47,15 @@ class KaliEnv(private val context: Context) {
     }
 
     fun hasDesktopApps(): Boolean {
-        return File(rootDir, "var/lib/kalidroid/desktop_apps_v1.done").exists()
+        return File(rootDir, "var/lib/kalidroid/desktop_apps_v2.done").exists()
     }
 
     fun hasKaliDefaultTools(): Boolean {
         return File(rootDir, "var/lib/kalidroid/kali_default_v1.done").exists()
+    }
+
+    fun hasKaliEverything(): Boolean {
+        return File(rootDir, "var/lib/kalidroid/kali_everything_v1.done").exists()
     }
 
     fun ensureRuntimeDirs() {
@@ -197,6 +199,10 @@ class KaliEnv(private val context: Context) {
             };
             """.trimIndent() + "\n"
         )
+
+        val initramfsDir = File(etcDir, "initramfs-tools")
+        initramfsDir.mkdirs()
+        File(initramfsDir, "update-initramfs.conf").writeText("update_initramfs=no\nbackup_initramfs=no\n")
 
         val usrSbin = File(rootDir, "usr/sbin")
         usrSbin.mkdirs()

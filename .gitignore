@@ -1,12 +1,4 @@
-# Downloaded rootfs archives & extracted Linux filesystem
-cache/
-rootfs/
-kali-arm64/
-*.tar.xz
-*.tar.gz
-SHA256SUMS
-
-# Android Gradle build outputs & downloaded APK rootfs
+# Android Gradle build outputs & embedded rootfs
 android/.gradle/
 android/build/
 android/app/build/
@@ -14,11 +6,5 @@ android/local.properties
 android/app/src/main/assets/kali-rootfs.tar.xz
 *.apk
 *.aab
-
-# Runtime state, logs & secrets
 *.log
-*.pid
 .env
-.kalidroid/
-proc_binds/
-shm/

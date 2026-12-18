@@ -21,9 +21,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -42,10 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var desktopLoaded = false
 
     private lateinit var desktopWebView: WebView
-    private lateinit var loadingOverlay: LinearLayout
-    private lateinit var loadingSpinner: ProgressBar
-    private lateinit var loadingStatusText: TextView
-    private lateinit var loadingErrorText: TextView
+    private lateinit var loadingOverlay: View
 
     inner class AndroidBridge {
         @JavascriptInterface
@@ -99,9 +93,6 @@ class MainActivity : AppCompatActivity() {
 
         desktopWebView = findViewById(R.id.desktopWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
-        loadingSpinner = findViewById(R.id.loadingSpinner)
-        loadingStatusText = findViewById(R.id.loadingStatusText)
-        loadingErrorText = findViewById(R.id.loadingErrorText)
 
         desktopWebView.setBackgroundColor(Color.BLACK)
         desktopWebView.settings.apply {
@@ -182,21 +173,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     loadingOverlay.visibility = View.VISIBLE
-                    if (st.error != null) {
-                        loadingSpinner.visibility = View.GONE
-                        loadingStatusText.visibility = View.GONE
-                        loadingErrorText.visibility = View.VISIBLE
-                        loadingErrorText.text = st.error
-                    } else {
-                        loadingSpinner.visibility = View.VISIBLE
-                        loadingErrorText.visibility = View.GONE
-                        if (!st.status.isNullOrBlank()) {
-                            loadingStatusText.visibility = View.VISIBLE
-                            loadingStatusText.text = st.status
-                        } else {
-                            loadingStatusText.visibility = View.GONE
-                        }
-                    }
                 }
             }
         }

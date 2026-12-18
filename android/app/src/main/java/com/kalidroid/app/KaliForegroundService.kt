@@ -21,9 +21,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 data class DesktopState(
-    val ready: Boolean = false,
-    val error: String? = null,
-    val status: String? = null
+    val ready: Boolean = false
 )
 
 class KaliForegroundService : Service() {
@@ -87,29 +85,23 @@ class KaliForegroundService : Service() {
         lastGeometry = geometry
         lastDpi = dpi
         if (isVncAlive()) {
-            _state.value = DesktopState(ready = true, error = null)
+            _state.value = DesktopState(ready = true)
             return
         }
         if (bootRunning) return
         bootRunning = true
-        _state.value = DesktopState(ready = false, error = null)
+        _state.value = DesktopState(ready = false)
 
         scope.launch {
             try {
                 if (!kaliEnv.isInstalled()) {
-                    kaliEnv.extractEmbeddedRootfs { _, msg ->
-                        _state.value = DesktopState(ready = false, status = msg)
-                    }
+                    kaliEnv.extractEmbeddedRootfs { _, _ -> }
                 } else {
                     kaliEnv.configureGuestDefaults()
                     kaliEnv.verifyProot()
                 }
 
                 if (!kaliEnv.hasDesktopPackages()) {
-                    _state.value = DesktopState(
-                        ready = false,
-                        status = "Đang cài đặt XFCE, Firefox ESR, App Store & Fastfetch..."
-                    )
                     updateNotification("Đang cài đặt Desktop, Firefox, App Store & Fastfetch...")
                     val installCmd = """
                         export DEBIAN_FRONTEND=noninteractive
@@ -138,13 +130,12 @@ class KaliForegroundService : Service() {
                     }
                 }
 
-                _state.value = DesktopState(ready = false, status = "Đang khởi động Kali Desktop...")
                 startDesktopInternal(geometry, dpi)
                 if (!isVncAlive()) {
                     val vncLog = runCatching { File(kaliEnv.logDir, "vnc.log").readText().lines().takeLast(8).joinToString("\n") }.getOrDefault("")
                     throw IllegalStateException("VNC không chạy được:\n$vncLog".trim())
                 }
-                _state.value = DesktopState(ready = true, error = null, status = null)
+                _state.value = DesktopState(ready = true)
                 updateNotification("Kalidroid")
                 startWatchdog()
                 startToolsInstallIfNeeded()
@@ -153,7 +144,7 @@ class KaliForegroundService : Service() {
                     kaliEnv.ensureRuntimeDirs()
                     File(kaliEnv.logDir, "boot_error.log").writeText(t.stackTraceToString())
                 }
-                _state.value = DesktopState(ready = false, error = t.message ?: t.javaClass.simpleName)
+                _state.value = DesktopState(ready = false)
             } finally {
                 bootRunning = false
             }
@@ -168,23 +159,27 @@ class KaliForegroundService : Service() {
     }
 
     private fun startToolsInstallIfNeeded() {
-        if (toolsInstallRunning || (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools())) return
+        if (toolsInstallRunning || (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools() && kaliEnv.hasKaliEverything())) return
         toolsInstallRunning = true
         toolsInstallJob?.cancel()
         toolsInstallJob = scope.launch {
             try {
                 if (!kaliEnv.hasDesktopApps()) {
-                    updateNotification("Đang cài Wine (.exe), Box64 & Discord (Vesktop)...")
+                    updateNotification("Đang cài Kali Desktop XFCE, Wine, Box64 & Discord...")
                     val appsCmd = """
                         set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
-                        mkdir -p /var/lib/kalidroid /var/log
+                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
+                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
                         {
                             rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                            if command -v debconf-set-selections >/dev/null 2>&1; then
+                                printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
+                            fi
                             dpkg --force-confdef --force-confold --configure -a || true
                             apt-get update -y
                             apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                                wine wine64 fonts-wine cabextract box64
+                                kali-desktop-xfce wine wine64 fonts-wine cabextract box64
 
                             # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
                             WINE_DLL_DIR="${'$'}(find /usr/lib -type d -name 'aarch64-windows' 2>/dev/null | head -n 1)"
@@ -225,23 +220,24 @@ except Exception:
                             fi
 
                             apt-get clean
-                            touch /var/lib/kalidroid/desktop_apps_v1.done
+                            touch /var/lib/kalidroid/desktop_apps_v2.done
                         } 2>&1 | tee /var/log/kalidroid-apps.log
                     """.trimIndent()
                     val (rcApps, _) = runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
                     if (rcApps == 0 && kaliEnv.hasDesktopApps()) {
                         runCatching {
-                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài xong Wine (.exe), Box64 & Discord (Vesktop)!' >/dev/null 2>&1 || true")
+                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài xong Kali Desktop XFCE, Wine, Box64 & Discord!' >/dev/null 2>&1 || true")
                         }
                     }
                 }
 
                 if (!kaliEnv.hasKaliDefaultTools()) {
-                    updateNotification("Đang cài đặt bộ công cụ Kali (kali-linux-default)...")
-                    val toolsCmd = """
+                    updateNotification("Đang cài đặt kali-linux-default...")
+                    val defaultCmd = """
                         set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
-                        mkdir -p /var/lib/kalidroid /var/log
+                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
+                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
                         {
                             rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
                             if command -v debconf-set-selections >/dev/null 2>&1; then
@@ -258,16 +254,46 @@ except Exception:
                             touch /var/lib/kalidroid/kali_default_v1.done
                         } 2>&1 | tee /var/log/kalidroid-tools.log
                     """.trimIndent()
-                    val (rc, _) = runGuestSync(toolsCmd, File(kaliEnv.logDir, "install_tools.log"))
-                    if (rc == 0 && kaliEnv.hasKaliDefaultTools()) {
-                        updateNotification("Kalidroid — Đã cài đủ công cụ Kali & Apps")
+                    runGuestSync(defaultCmd, File(kaliEnv.logDir, "install_tools.log"))
+                }
+
+                if (!kaliEnv.hasKaliEverything()) {
+                    updateNotification("Đang cài toàn bộ công cụ Kali (kali-linux-everything)...")
+                    val everythingCmd = """
+                        set -o pipefail
+                        export DEBIAN_FRONTEND=noninteractive
+                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
+                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
+                        {
+                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                            if command -v debconf-set-selections >/dev/null 2>&1; then
+                                printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+                                printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+                                printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+                                printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+                                printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
+                            fi
+                            dpkg --force-confdef --force-confold --configure -a || true
+                            apt-get update -y
+                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                                kali-linux-large
+                            apt-get clean
+                            apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                                kali-linux-everything
+                            apt-get clean
+                            touch /var/lib/kalidroid/kali_everything_v1.done
+                        } 2>&1 | tee -a /var/log/kalidroid-tools.log
+                    """.trimIndent()
+                    val (rcAll, _) = runGuestSync(everythingCmd, File(kaliEnv.logDir, "install_everything.log"))
+                    if (rcAll == 0 && kaliEnv.hasKaliEverything()) {
+                        updateNotification("Kalidroid — Đã cài đủ toàn bộ Kali Linux")
                         runCatching {
-                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong bộ công cụ Kali (kali-linux-default)!' >/dev/null 2>&1 || true")
+                            runGuestSync("DISPLAY=:1 notify-send 'Kalidroid' 'Đã cài đặt xong toàn bộ tính năng & công cụ Kali Linux (kali-linux-everything)!' >/dev/null 2>&1 || true")
                         }
                     } else {
-                        updateNotification("Kalidroid — Cài công cụ Kali bị gián đoạn, sẽ thử lại")
+                        updateNotification("Kalidroid — Cài kali-linux-everything bị gián đoạn, sẽ thử lại")
                     }
-                } else if (kaliEnv.hasDesktopApps()) {
+                } else if (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools()) {
                     updateNotification("Kalidroid")
                 }
             } catch (_: Throwable) {
@@ -287,7 +313,7 @@ except Exception:
                     runCatching {
                         startDesktopInternal(lastGeometry, lastDpi)
                         if (isVncAlive()) {
-                            _state.value = DesktopState(ready = true, error = null)
+                            _state.value = DesktopState(ready = true)
                         }
                     }
                 }
@@ -310,6 +336,7 @@ except Exception:
             for s in xfce4-screensaver.desktop xfce4-power-manager.desktop light-locker.desktop \
                      nm-applet.desktop xiccd.desktop polkit-mate-authentication-agent-1.desktop \
                      at-spi-dbus-bus.desktop blueman.desktop pulseaudio.desktop \
+                     pipewire.desktop pipewire-pulse.desktop wireplumber.desktop \
                      gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop \
                      print-applet.desktop update-notifier.desktop; do
                 printf '[Desktop Entry]\nHidden=true\n' > "/root/.config/autostart/${'$'}s"
