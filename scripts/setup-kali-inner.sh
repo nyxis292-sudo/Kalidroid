@@ -100,6 +100,9 @@ chmod 755 /usr/local/bin/pkexec
 
 cat > /usr/local/bin/synaptic-pkexec <<'EOF'
 #!/bin/sh
+if [ -x /usr/bin/synaptic ]; then
+    exec /usr/bin/synaptic "$@"
+fi
 exec /usr/sbin/synaptic "$@"
 EOF
 chmod 755 /usr/local/bin/synaptic-pkexec

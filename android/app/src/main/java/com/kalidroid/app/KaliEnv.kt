@@ -44,7 +44,7 @@ class KaliEnv(private val context: Context) {
             (guestPathExists("usr/bin/firefox-esr") || guestPathExists("usr/bin/firefox")) &&
             guestPathExists("usr/bin/fastfetch") &&
             guestPathExists("usr/bin/gdebi-gtk") &&
-            guestPathExists("usr/sbin/synaptic") &&
+            (guestPathExists("usr/bin/synaptic") || guestPathExists("usr/sbin/synaptic")) &&
             File(rootDir, "var/lib/kalidroid/base_tools_v3.done").exists()
     }
 
@@ -296,7 +296,15 @@ class KaliEnv(private val context: Context) {
         runCatching { Os.chmod(pkexecWrapper.absolutePath, 0x1ED) }
 
         val synapticWrapper = File(localBin, "synaptic-pkexec")
-        synapticWrapper.writeText("#!/bin/sh\nexec /usr/sbin/synaptic \"${'$'}@\"\n")
+        synapticWrapper.writeText(
+            """
+            #!/bin/sh
+            if [ -x /usr/bin/synaptic ]; then
+                exec /usr/bin/synaptic "${'$'}@"
+            fi
+            exec /usr/sbin/synaptic "${'$'}@"
+            """.trimIndent() + "\n"
+        )
         runCatching { Os.chmod(synapticWrapper.absolutePath, 0x1ED) }
 
         val vesktopWrapper = File(localBin, "vesktop")

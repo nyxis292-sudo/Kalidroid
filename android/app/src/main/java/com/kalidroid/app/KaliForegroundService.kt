@@ -448,7 +448,7 @@ MEOF
 Name=Synaptic Package Manager
 GenericName=Package Manager
 Comment=Install, remove and upgrade software packages
-Exec=/usr/sbin/synaptic
+Exec=/usr/local/bin/synaptic-pkexec
 Icon=synaptic
 Terminal=false
 Type=Application
