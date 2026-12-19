@@ -72,6 +72,10 @@ class KaliForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            runCatching {
+                File(kaliEnv.rootDir, "var/lib/kalidroid/session_apps.json").delete()
+                File(kaliEnv.rootDir, "var/lib/kalidroid/restore_apps.json").delete()
+            }
             stopDesktopInternal()
             stopSelf()
             return START_NOT_STICKY
@@ -211,29 +215,28 @@ class KaliForegroundService : Service() {
         toolsInstallJob?.cancel()
         toolsInstallJob = scope.launch {
             try {
+                kotlinx.coroutines.delay(15000)
                 if (!kaliEnv.hasDesktopApps()) {
                     val appsCmd = """
-                        set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
                         export XZ_DEFAULTS="-T1 --memlimit=96MiB"
                         export ZSTD_NBTHREADS=1
                         export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        {
-                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                            if command -v debconf-set-selections >/dev/null 2>&1; then
-                                printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
-                            fi
-                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
-                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                                kali-desktop-xfce wine wine64 fonts-wine cabextract box64
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                        if command -v debconf-set-selections >/dev/null 2>&1; then
+                            printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
+                        fi
+                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
+                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-desktop-xfce wine wine64 fonts-wine cabextract box64
 
-                            # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
-                            WINE_DLL_DIR="${'$'}(find /usr/lib -type d -name 'aarch64-windows' 2>/dev/null | head -n 1)"
-                            if [ -n "${'$'}WINE_DLL_DIR" ]; then
-                                DLL_URL="${'$'}(python3 -c '
+                        # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
+                        WINE_DLL_DIR="${'$'}(find /usr/lib -type d -name 'aarch64-windows' 2>/dev/null | head -n 1)"
+                        if [ -n "${'$'}WINE_DLL_DIR" ]; then
+                            DLL_URL="${'$'}(python3 -c '
 import json, urllib.request
 try:
     data = json.loads(urllib.request.urlopen("https://api.github.com/repos/AndreRH/hangover/releases/latest", timeout=15).read())
@@ -244,15 +247,15 @@ try:
 except Exception:
     pass
 ' 2>/dev/null)"
-                                [ -n "${'$'}DLL_URL" ] || DLL_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
-                                if curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
-                                    tar -xf /tmp/hangover_dlls.tar -C "${'$'}WINE_DLL_DIR" libarm64ecfex.dll libwow64fex.dll wowbox64.dll 2>/dev/null || true
-                                    rm -f /tmp/hangover_dlls.tar
-                                fi
+                            [ -n "${'$'}DLL_URL" ] || DLL_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
+                            if curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
+                                tar -xf /tmp/hangover_dlls.tar -C "${'$'}WINE_DLL_DIR" libarm64ecfex.dll libwow64fex.dll wowbox64.dll 2>/dev/null || true
+                                rm -f /tmp/hangover_dlls.tar
                             fi
+                        fi
 
-                            # Install Vesktop (native ARM64 Discord client)
-                            VESKTOP_URL="${'$'}(python3 -c '
+                        # Install Vesktop (native ARM64 Discord client)
+                        VESKTOP_URL="${'$'}(python3 -c '
 import json, urllib.request
 try:
     data = json.loads(urllib.request.urlopen("https://api.github.com/repos/Vencord/Vesktop/releases/latest", timeout=15).read())
@@ -263,74 +266,67 @@ try:
 except Exception:
     pass
 ' 2>/dev/null)"
-                            if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
-                                nice -n 19 apt-get install -y -f -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
-                                rm -f /tmp/vesktop.deb
-                            fi
+                        if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
+                            nice -n 19 apt-get install -y -f -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
+                            rm -f /tmp/vesktop.deb
+                        fi
 
-                            apt-get clean
-                            touch /var/lib/kalidroid/desktop_apps_v2.done
-                        } 2>&1 | tee /var/log/kalidroid-apps.log
+                        apt-get clean
+                        touch /var/lib/kalidroid/desktop_apps_v2.done
                     """.trimIndent()
                     runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
                 }
 
                 if (!kaliEnv.hasKaliDefaultTools()) {
                     val defaultCmd = """
-                        set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
                         export XZ_DEFAULTS="-T1 --memlimit=96MiB"
                         export ZSTD_NBTHREADS=1
                         export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        {
-                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                            if command -v debconf-set-selections >/dev/null 2>&1; then
-                                printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
-                                printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
-                                printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
-                                printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
-                            fi
-                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
-                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                                kali-linux-default
-                            apt-get clean
-                            touch /var/lib/kalidroid/kali_default_v1.done
-                        } 2>&1 | tee /var/log/kalidroid-tools.log
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                        if command -v debconf-set-selections >/dev/null 2>&1; then
+                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+                        fi
+                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
+                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-linux-default
+                        apt-get clean
+                        touch /var/lib/kalidroid/kali_default_v1.done
                     """.trimIndent()
                     runGuestSync(defaultCmd, File(kaliEnv.logDir, "install_tools.log"))
                 }
 
                 if (!kaliEnv.hasKaliEverything()) {
                     val everythingCmd = """
-                        set -o pipefail
                         export DEBIAN_FRONTEND=noninteractive
                         export XZ_DEFAULTS="-T1 --memlimit=96MiB"
                         export ZSTD_NBTHREADS=1
                         export MAKEFLAGS="-j1"
                         mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
                         printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        {
-                            rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                            if command -v debconf-set-selections >/dev/null 2>&1; then
-                                printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
-                                printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
-                                printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
-                                printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
-                                printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
-                            fi
-                            nice -n 19 dpkg --force-confdef --force-confold --configure -a || true
-                            nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                                kali-linux-large
-                            apt-get clean
-                            nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                                kali-linux-everything
-                            apt-get clean
-                            touch /var/lib/kalidroid/kali_everything_v1.done
-                        } 2>&1 | tee -a /var/log/kalidroid-tools.log
+                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+                        if command -v debconf-set-selections >/dev/null 2>&1; then
+                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
+                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
+                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
+                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
+                            printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
+                        fi
+                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
+                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-linux-large
+                        apt-get clean
+                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                            kali-linux-everything
+                        apt-get clean
+                        touch /var/lib/kalidroid/kali_everything_v1.done
                     """.trimIndent()
                     runGuestSync(everythingCmd, File(kaliEnv.logDir, "install_everything.log"))
                 }
@@ -453,6 +449,230 @@ XSEOF
   </property>
 </channel>
 XPEOF
+            cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml <<'XSEFEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-session" version="1.0">
+  <property name="general" type="empty">
+    <property name="FailsafeSessionName" type="string" value="xfce4"/>
+    <property name="SaveOnExit" type="bool" value="false"/>
+    <property name="AutoSave" type="bool" value="false"/>
+    <property name="PromptOnLogout" type="bool" value="false"/>
+  </property>
+</channel>
+XSEFEOF
+            rm -rf /root/.cache/sessions/* >/dev/null 2>&1 || true
+            mkdir -p /var/lib/kalidroid /usr/local/bin
+            cat > /usr/local/bin/kalidroid-session-sync <<'SYEOF'
+#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import time
+
+STATE_DIR = "/var/lib/kalidroid"
+SNAP_FILE = os.path.join(STATE_DIR, "session_apps.json")
+RESTORE_FILE = os.path.join(STATE_DIR, "restore_apps.json")
+
+IGNORE_EXES = {
+    "xtigervnc", "xstartup", "startxfce4", "xfce4-session", "xfwm4", "xfdesktop",
+    "xfce4-panel", "xfsettingsd", "xfce4-notifyd", "xfconfd", "dbus-launch",
+    "dbus-daemon", "at-spi-bus-launcher", "at-spi2-registryd", "gvfsd",
+    "xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-document-portal",
+    "xdg-permission-store", "polkit-gnome-authentication-agent-1",
+    "polkit-mate-authentication-agent-1", "ssh-agent", "gpg-agent", "dconf-service",
+    "kalidroid-session-sync", "wrapper-2.0", "wrapper-1.0", "xset", "sleep",
+    "bash", "zsh", "sh", "dash", "fish", "proot", "apt-get", "apt", "dpkg", "tee",
+    "python3", "python", "perl", "xz", "curl", "wget", "true", "false",
+    "tumblerd", "xiccd", "light-locker", "xfce4-screensaver", "xfce4-power-manager",
+    "xscreensaver", "nm-applet", "blueman-applet", "pulseaudio", "pipewire",
+    "pipewire-pulse", "wireplumber", "gnome-keyring-daemon"
+}
+SHELL_NAMES = {"bash", "zsh", "sh", "dash", "fish"}
+CHILD_MARKERS = (
+    "-contentproc", "--type=renderer", "--type=gpu-process", "--type=utility",
+    "--type=zygote", "--type=broker", "--type=crashpad-handler", "webextensions"
+)
+
+def display_alive():
+    try:
+        r = subprocess.run(["xset", "q"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+def read_proc_info():
+    procs = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        base = f"/proc/{pid}"
+        try:
+            with open(f"{base}/stat", "rb") as f:
+                stat_raw = f.read().decode("utf-8", "ignore")
+            rparen = stat_raw.rfind(")")
+            if rparen < 0:
+                continue
+            ppid = int(stat_raw[rparen + 2:].split()[1])
+            with open(f"{base}/cmdline", "rb") as f:
+                cmd = [c.decode("utf-8", "ignore") for c in f.read().split(b"\x00") if c]
+            if not cmd:
+                continue
+            with open(f"{base}/environ", "rb") as f:
+                env_bytes = f.read()
+            has_disp = (b"DISPLAY=:1\x00" in env_bytes) or (b"DISPLAY=:1.0\x00" in env_bytes)
+            try:
+                exe = os.path.basename(os.readlink(f"{base}/exe"))
+            except Exception:
+                exe = os.path.basename(cmd[0])
+            try:
+                cwd = os.readlink(f"{base}/cwd")
+            except Exception:
+                cwd = "/root"
+            procs[pid] = {
+                "pid": pid, "ppid": ppid, "cmd": cmd, "exe": exe,
+                "cwd": cwd, "has_disp": has_disp
+            }
+        except Exception:
+            continue
+    return procs
+
+def wait_for_desktop():
+    for _ in range(40):
+        if display_alive():
+            procs = read_proc_info()
+            exes = {p["exe"].lower() for p in procs.values()}
+            if "xfwm4" in exes or "xfce4-panel" in exes:
+                time.sleep(0.8)
+                return
+        time.sleep(0.5)
+
+def restore_apps():
+    if not os.path.isfile(RESTORE_FILE):
+        return
+    try:
+        with open(RESTORE_FILE, "r", encoding="utf-8") as f:
+            apps = json.load(f)
+    except Exception:
+        apps = []
+    try:
+        os.remove(RESTORE_FILE)
+    except Exception:
+        pass
+    if not isinstance(apps, list) or not apps:
+        return
+
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":1")
+    env.setdefault("HOME", "/root")
+    seen_singleton = set()
+    term_launched = False
+    for item in apps[:12]:
+        try:
+            kind = item.get("kind", "app")
+            cmd = item.get("cmd") or []
+            cwd = item.get("cwd") or "/root"
+            if not os.path.isdir(cwd):
+                cwd = "/root"
+            if kind == "browser":
+                if "browser" in seen_singleton:
+                    continue
+                seen_singleton.add("browser")
+                launch = ["/usr/local/bin/kalidroid-browser"]
+            elif kind == "vesktop":
+                if "vesktop" in seen_singleton:
+                    continue
+                seen_singleton.add("vesktop")
+                launch = ["/usr/local/bin/vesktop"]
+            elif kind == "terminal":
+                if not term_launched:
+                    term_launched = True
+                    launch = ["xfce4-terminal", f"--working-directory={cwd}"]
+                else:
+                    launch = ["xfce4-terminal", "--tab", f"--working-directory={cwd}"]
+            else:
+                if not cmd:
+                    continue
+                launch = cmd
+            subprocess.Popen(
+                launch,
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.25)
+        except Exception:
+            continue
+
+def collect_snapshot():
+    procs = read_proc_info()
+    children_by_ppid = {}
+    for p in procs.values():
+        children_by_ppid.setdefault(p["ppid"], []).append(p)
+
+    apps = []
+    seen_browser = False
+    seen_vesktop = False
+    for p in sorted(procs.values(), key=lambda x: x["pid"]):
+        if not p["has_disp"]:
+            continue
+        exe_l = p["exe"].lower()
+        cmd_l = " ".join(p["cmd"]).lower()
+        if exe_l in IGNORE_EXES or exe_l.startswith("panel-") or exe_l.startswith("gvfs"):
+            continue
+        if exe_l == "thunar" and "--daemon" in cmd_l:
+            continue
+        if any(m in cmd_l for m in CHILD_MARKERS):
+            continue
+        if exe_l in ("firefox-esr", "firefox", "chromium"):
+            if not seen_browser:
+                seen_browser = True
+                apps.append({"kind": "browser", "cmd": ["/usr/local/bin/kalidroid-browser"], "cwd": "/root"})
+            continue
+        if exe_l in ("vesktop", "electron"):
+            if "vesktop" in cmd_l and not seen_vesktop:
+                seen_vesktop = True
+                apps.append({"kind": "vesktop", "cmd": ["/usr/local/bin/vesktop"], "cwd": "/root"})
+            continue
+        if exe_l == "xfce4-terminal":
+            term_shells = [
+                c for c in children_by_ppid.get(p["pid"], [])
+                if c["exe"].lower() in SHELL_NAMES
+            ]
+            if term_shells:
+                for sh in term_shells:
+                    apps.append({"kind": "terminal", "cmd": ["xfce4-terminal"], "cwd": sh["cwd"]})
+            else:
+                apps.append({"kind": "terminal", "cmd": ["xfce4-terminal"], "cwd": p["cwd"]})
+            continue
+        apps.append({"kind": "app", "cmd": p["cmd"], "cwd": p["cwd"]})
+
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = SNAP_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(apps, f)
+    os.replace(tmp, SNAP_FILE)
+
+def main():
+    wait_for_desktop()
+    restore_apps()
+    while display_alive():
+        try:
+            collect_snapshot()
+        except Exception:
+            pass
+        time.sleep(4)
+
+if __name__ == "__main__":
+    main()
+SYEOF
+            chmod +x /usr/local/bin/kalidroid-session-sync
+            if [ -f /var/lib/kalidroid/session_apps.json ] && [ ! -f /var/lib/kalidroid/restore_apps.json ]; then
+                mv /var/lib/kalidroid/session_apps.json /var/lib/kalidroid/restore_apps.json || true
+            fi
             if [ ! -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
                 cp /etc/xdg/xfce4/panel/default.xml /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
             fi
@@ -521,6 +741,13 @@ fi
 xset s off -dpms s noblank >/dev/null 2>&1 || true
 (sleep 5 && DISPLAY=:1 xset s off -dpms s noblank >/dev/null 2>&1 || true) &
 while xset q >/dev/null 2>&1; do
+    if [ -x /usr/local/bin/kalidroid-session-sync ]; then
+        pkill -f '/usr/local/bin/kalidroid-session-sync' >/dev/null 2>&1 || true
+        if [ -f /var/lib/kalidroid/session_apps.json ] && [ ! -f /var/lib/kalidroid/restore_apps.json ]; then
+            mv /var/lib/kalidroid/session_apps.json /var/lib/kalidroid/restore_apps.json || true
+        fi
+        /usr/local/bin/kalidroid-session-sync >/dev/null 2>&1 &
+    fi
     startxfce4
     sleep 1
 done
@@ -537,6 +764,10 @@ pref("security.sandbox.rdd.level", 0);
 pref("security.sandbox.socket.level", 0);
 pref("media.rdd-process.enabled", false);
 pref("gfx.webrender.software", true);
+pref("browser.startup.page", 3);
+pref("browser.sessionstore.resume_from_crash", true);
+pref("browser.sessionstore.interval", 5000);
+pref("toolkit.startup.max_resumed_crashes", -1);
 FEOF
                 fi
             done
@@ -642,6 +873,20 @@ DEOF
             if [ -f /etc/skel/.zshrc ] && [ ! -f /root/.zshrc ]; then
                 cp /etc/skel/.zshrc /root/.zshrc
             fi
+            touch /root/.zshrc /root/.bashrc
+            if ! grep -q 'kalidroid-session-hook' /root/.zshrc 2>/dev/null; then
+                cat >> /root/.zshrc <<'ZHEOF'
+# kalidroid-session-hook
+setopt INC_APPEND_HISTORY SHARE_HISTORY 2>/dev/null || true
+ZHEOF
+            fi
+            if ! grep -q 'kalidroid-session-hook' /root/.bashrc 2>/dev/null; then
+                cat >> /root/.bashrc <<'BHEOF'
+# kalidroid-session-hook
+shopt -s histappend 2>/dev/null || true
+PROMPT_COMMAND="history -a; ${'$'}{PROMPT_COMMAND:-:}"
+BHEOF
+            fi
             if [ -x /usr/bin/zsh ]; then
                 chsh -s /usr/bin/zsh root >/dev/null 2>&1 || true
             fi
@@ -685,6 +930,7 @@ DEOF
     if (rfb._cursor) {
       rfb._cursor.move(r.left + curX, r.top + curY);
     }
+    try { sessionStorage.setItem('kalidroid_cur', JSON.stringify({ x: curX, y: curY })); } catch (_) {}
   }
 
   function sendButton(mask) {
@@ -972,7 +1218,15 @@ DEOF
       client.addEventListener('connect', () => {
         if (rfb !== client) return;
         const r = canvasRect();
-        moveCursor(r.width / 2, r.height / 2);
+        let tx = r.width / 2, ty = r.height / 2;
+        try {
+          const saved = JSON.parse(sessionStorage.getItem('kalidroid_cur') || 'null');
+          if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
+            tx = saved.x;
+            ty = saved.y;
+          }
+        } catch (_) {}
+        moveCursor(tx, ty);
       });
       client.addEventListener('disconnect', () => {
         if (rfb !== client) return;
