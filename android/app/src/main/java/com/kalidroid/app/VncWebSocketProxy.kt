@@ -155,7 +155,7 @@ class VncWebSocketProxy(
 
     private fun connectVncWithRetry(): Socket {
         var lastErr: Throwable? = null
-        for (attempt in 0 until 8) {
+        for (attempt in 0 until 15) {
             if (!running) break
             try {
                 return Socket().apply {
@@ -165,7 +165,7 @@ class VncWebSocketProxy(
                 }
             } catch (t: Throwable) {
                 lastErr = t
-                if (attempt < 7) Thread.sleep(200)
+                if (attempt < 14) Thread.sleep(200)
             }
         }
         throw lastErr ?: java.io.IOException("Unable to connect to VNC $vncHost:$vncPort")
@@ -296,24 +296,24 @@ class VncWebSocketProxy(
     }
 
     private fun writeWsFrame(out: OutputStream, opcode: Int, data: ByteArray, len: Int) {
-        val hdr = ByteArrayOutputStream(10)
-        hdr.write(0x80 or (opcode and 0x0F))
+        val frame = ByteArrayOutputStream(len + 10)
+        frame.write(0x80 or (opcode and 0x0F))
         when {
-            len <= 125 -> hdr.write(len)
+            len <= 125 -> frame.write(len)
             len <= 65535 -> {
-                hdr.write(126)
-                hdr.write((len ushr 8) and 0xFF)
-                hdr.write(len and 0xFF)
+                frame.write(126)
+                frame.write((len ushr 8) and 0xFF)
+                frame.write(len and 0xFF)
             }
             else -> {
-                hdr.write(127)
+                frame.write(127)
                 for (shift in 56 downTo 0 step 8) {
-                    hdr.write(((len.toLong() ushr shift) and 0xFFL).toInt())
+                    frame.write(((len.toLong() ushr shift) and 0xFFL).toInt())
                 }
             }
         }
-        out.write(hdr.toByteArray())
-        if (len > 0) out.write(data, 0, len)
+        if (len > 0) frame.write(data, 0, len)
+        out.write(frame.toByteArray())
         out.flush()
     }
 }

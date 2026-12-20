@@ -1,6 +1,7 @@
 package com.kalidroid.app
 
 import android.content.Context
+import android.os.Build
 import android.os.Environment
 import android.system.Os
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -44,18 +45,6 @@ class KaliEnv(private val context: Context) {
             guestPathExists("usr/bin/gdebi-gtk") &&
             (guestPathExists("usr/bin/synaptic") || guestPathExists("usr/sbin/synaptic")) &&
             File(rootDir, "var/lib/kalidroid/base_tools_v3.done").exists()
-    }
-
-    fun hasDesktopApps(): Boolean {
-        return File(rootDir, "var/lib/kalidroid/desktop_apps_v2.done").exists()
-    }
-
-    fun hasKaliDefaultTools(): Boolean {
-        return File(rootDir, "var/lib/kalidroid/kali_default_v1.done").exists()
-    }
-
-    fun hasKaliEverything(): Boolean {
-        return File(rootDir, "var/lib/kalidroid/kali_everything_v1.done").exists()
     }
 
     fun ensureRuntimeDirs() {
@@ -104,7 +93,8 @@ class KaliEnv(private val context: Context) {
     }
 
     fun hostEnv(forceNoSeccomp: Boolean? = null): Array<String> {
-        val noSeccomp = forceNoSeccomp ?: File(stateDir, "proot_no_seccomp").exists()
+        val noSeccomp = forceNoSeccomp
+            ?: (Build.VERSION.SDK_INT >= 34 || File(stateDir, "proot_no_seccomp").exists())
         val list = mutableListOf(
             "PATH=/system/bin:/system/xbin",
             "LD_LIBRARY_PATH=$nativeDir",
@@ -214,6 +204,9 @@ class KaliEnv(private val context: Context) {
         profileD.mkdirs()
         File(profileD, "kalidroid-browser.sh").writeText(
             """
+            export NO_AT_BRIDGE=1
+            export GTK_A11Y=none
+            export GVFS_DISABLE_FUSE=1
             export MOZ_FAKE_NO_SANDBOX=1
             export MOZ_DISABLE_CONTENT_SANDBOX=1
             export MOZ_DISABLE_GMP_SANDBOX=1
@@ -499,15 +492,27 @@ class KaliEnv(private val context: Context) {
 
     fun verifyProot() {
         ensureRuntimeDirs()
-        val probeCmd = buildProotShellArgs(listOf("/bin/sh", "-c", "echo KALIDROID_PROOT_OK"))
-        val (rc1, out1) = runProotProbe(probeCmd, forceNoSeccomp = false)
+        val probeCmd = buildProotShellArgs(listOf("/bin/sh", "-c", "(/bin/sh -c 'echo KALIDROID_PROOT_OK')"))
+        val preferNoSeccomp = Build.VERSION.SDK_INT >= 34
+        val firstMode = preferNoSeccomp
+        val secondMode = !preferNoSeccomp
+
+        val (rc1, out1) = runProotProbe(probeCmd, forceNoSeccomp = firstMode)
         if (rc1 == 0 && out1.contains("KALIDROID_PROOT_OK")) {
-            File(stateDir, "proot_no_seccomp").delete()
+            if (firstMode) {
+                File(stateDir, "proot_no_seccomp").writeText("1\n")
+            } else {
+                File(stateDir, "proot_no_seccomp").delete()
+            }
             return
         }
-        val (rc2, out2) = runProotProbe(probeCmd, forceNoSeccomp = true)
+        val (rc2, out2) = runProotProbe(probeCmd, forceNoSeccomp = secondMode)
         if (rc2 == 0 && out2.contains("KALIDROID_PROOT_OK")) {
-            File(stateDir, "proot_no_seccomp").writeText("1\n")
+            if (secondMode) {
+                File(stateDir, "proot_no_seccomp").writeText("1\n")
+            } else {
+                File(stateDir, "proot_no_seccomp").delete()
+            }
             return
         }
         val diag = "proot=${File(prootBin).canExecute()}, loader=${File(prootLoader).canExecute()}"

@@ -49,16 +49,15 @@ class KaliForegroundService : Service() {
     private var bootRunning = false
 
     @Volatile
-    private var toolsInstallRunning = false
+    private var desktopRestarting = false
 
     @Volatile
-    private var lastGeometry = "720x1560"
+    private var lastGeometry = "720x1600"
 
     @Volatile
     private var lastDpi = 56
 
     private var watchdogJob: kotlinx.coroutines.Job? = null
-    private var toolsInstallJob: kotlinx.coroutines.Job? = null
 
     private val _state = MutableStateFlow(DesktopState(ready = false))
     val state: StateFlow<DesktopState> = _state
@@ -66,6 +65,9 @@ class KaliForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         kaliEnv = KaliEnv(applicationContext)
+        val prefs = getSharedPreferences("kalidroid_svc", Context.MODE_PRIVATE)
+        lastGeometry = prefs.getString("last_geometry", lastGeometry) ?: lastGeometry
+        lastDpi = prefs.getInt("last_dpi", lastDpi)
         acquireLocks()
         startForegroundCompat()
     }
@@ -80,7 +82,7 @@ class KaliForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent == null && !bootRunning && !isVncAlive() && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
+        if (intent == null && !bootRunning && !desktopRestarting && !isVncAlive() && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
             startAll(lastGeometry, lastDpi)
         }
         return START_STICKY
@@ -90,7 +92,6 @@ class KaliForegroundService : Service() {
 
     override fun onDestroy() {
         watchdogJob?.cancel()
-        toolsInstallJob?.cancel()
         stopDesktopInternal()
         releaseLocks()
         scope.cancel()
@@ -130,6 +131,10 @@ class KaliForegroundService : Service() {
     fun startAll(geometry: String, dpi: Int = 56) {
         lastGeometry = geometry
         lastDpi = dpi
+        getSharedPreferences("kalidroid_svc", Context.MODE_PRIVATE).edit()
+            .putString("last_geometry", geometry)
+            .putInt("last_dpi", dpi)
+            .apply()
         if (isVncAlive()) {
             _state.value = DesktopState(ready = true)
             startWatchdog()
@@ -155,9 +160,9 @@ class KaliForegroundService : Service() {
                         export ZSTD_NBTHREADS=1
                         mkdir -p /var/lib/kalidroid
                         rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                        dpkg --force-confdef --force-confold --configure -a || true
+                        dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
                         apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                        apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+                        apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
                             kali-themes kali-defaults-desktop kali-menu xfce4 xfce4-terminal \
                             xfce4-whiskermenu-plugin xfce4-cpugraph-plugin xfce4-genmon-plugin \
                             xfce4-notifyd dbus-x11 tigervnc-standalone-server tigervnc-common \
@@ -168,6 +173,7 @@ class KaliForegroundService : Service() {
                             fastfetch htop git curl wget nano vim tmux zsh zsh-autosuggestions zsh-syntax-highlighting \
                             net-tools iputils-ping dnsutils unzip p7zip-full python3 python3-pip \
                             tree jq lsof procps ca-certificates
+                        apt-get clean
                         touch /var/lib/kalidroid/base_tools_v3.done
                     """.trimIndent()
                     val (rc, out) = runGuestSync(installCmd, File(kaliEnv.logDir, "install_desktop.log"))
@@ -185,7 +191,6 @@ class KaliForegroundService : Service() {
                 }
                 _state.value = DesktopState(ready = true)
                 startWatchdog()
-                startToolsInstallIfNeeded()
             } catch (t: Throwable) {
                 runCatching {
                     kaliEnv.ensureRuntimeDirs()
@@ -200,140 +205,16 @@ class KaliForegroundService : Service() {
 
     fun ensureAlive(geometry: String) {
         lastGeometry = geometry
+        getSharedPreferences("kalidroid_svc", Context.MODE_PRIVATE).edit()
+            .putString("last_geometry", geometry)
+            .apply()
         if (isVncAlive()) {
             _state.value = DesktopState(ready = true)
+            startWatchdog()
             return
         }
-        if (!bootRunning && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
+        if (!bootRunning && !desktopRestarting && kaliEnv.isInstalled() && kaliEnv.hasDesktopPackages()) {
             startAll(geometry, lastDpi)
-        }
-    }
-
-    private fun startToolsInstallIfNeeded() {
-        if (toolsInstallRunning || (kaliEnv.hasDesktopApps() && kaliEnv.hasKaliDefaultTools() && kaliEnv.hasKaliEverything())) return
-        toolsInstallRunning = true
-        toolsInstallJob?.cancel()
-        toolsInstallJob = scope.launch {
-            try {
-                kotlinx.coroutines.delay(15000)
-                if (!kaliEnv.hasDesktopApps()) {
-                    val appsCmd = """
-                        export DEBIAN_FRONTEND=noninteractive
-                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
-                        export ZSTD_NBTHREADS=1
-                        export MAKEFLAGS="-j1"
-                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
-                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                        if command -v debconf-set-selections >/dev/null 2>&1; then
-                            printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
-                        fi
-                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
-                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                            kali-desktop-xfce wine wine64 fonts-wine cabextract box64
-
-                        # Install Hangover WoW64 DLLs so Wine 11 ARM64 can run x86/x86_64 Windows .exe apps
-                        WINE_DLL_DIR="${'$'}(find /usr/lib -type d -name 'aarch64-windows' 2>/dev/null | head -n 1)"
-                        if [ -n "${'$'}WINE_DLL_DIR" ]; then
-                            DLL_URL="${'$'}(python3 -c '
-import json, urllib.request
-try:
-    data = json.loads(urllib.request.urlopen("https://api.github.com/repos/AndreRH/hangover/releases/latest", timeout=15).read())
-    for a in data.get("assets", []):
-        if a.get("name", "").endswith("_dlls.tar"):
-            print(a["browser_download_url"])
-            break
-except Exception:
-    pass
-' 2>/dev/null)"
-                            [ -n "${'$'}DLL_URL" ] || DLL_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_dlls.tar"
-                            if curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}DLL_URL" -o /tmp/hangover_dlls.tar; then
-                                tar -xf /tmp/hangover_dlls.tar -C "${'$'}WINE_DLL_DIR" libarm64ecfex.dll libwow64fex.dll wowbox64.dll 2>/dev/null || true
-                                rm -f /tmp/hangover_dlls.tar
-                            fi
-                        fi
-
-                        # Install Vesktop (native ARM64 Discord client)
-                        VESKTOP_URL="${'$'}(python3 -c '
-import json, urllib.request
-try:
-    data = json.loads(urllib.request.urlopen("https://api.github.com/repos/Vencord/Vesktop/releases/latest", timeout=15).read())
-    for a in data.get("assets", []):
-        if a.get("name", "").endswith("_arm64.deb"):
-            print(a["browser_download_url"])
-            break
-except Exception:
-    pass
-' 2>/dev/null)"
-                        if [ -n "${'$'}VESKTOP_URL" ] && curl -fsSL --connect-timeout 15 --max-time 300 "${'$'}VESKTOP_URL" -o /tmp/vesktop.deb; then
-                            nice -n 19 apt-get install -y -f -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" /tmp/vesktop.deb || true
-                            rm -f /tmp/vesktop.deb
-                        fi
-
-                        apt-get clean
-                        touch /var/lib/kalidroid/desktop_apps_v2.done
-                    """.trimIndent()
-                    runGuestSync(appsCmd, File(kaliEnv.logDir, "install_apps.log"))
-                }
-
-                if (!kaliEnv.hasKaliDefaultTools()) {
-                    val defaultCmd = """
-                        export DEBIAN_FRONTEND=noninteractive
-                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
-                        export ZSTD_NBTHREADS=1
-                        export MAKEFLAGS="-j1"
-                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
-                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                        if command -v debconf-set-selections >/dev/null 2>&1; then
-                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
-                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
-                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
-                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
-                        fi
-                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
-                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                            kali-linux-default
-                        apt-get clean
-                        touch /var/lib/kalidroid/kali_default_v1.done
-                    """.trimIndent()
-                    runGuestSync(defaultCmd, File(kaliEnv.logDir, "install_tools.log"))
-                }
-
-                if (!kaliEnv.hasKaliEverything()) {
-                    val everythingCmd = """
-                        export DEBIAN_FRONTEND=noninteractive
-                        export XZ_DEFAULTS="-T1 --memlimit=96MiB"
-                        export ZSTD_NBTHREADS=1
-                        export MAKEFLAGS="-j1"
-                        mkdir -p /var/lib/kalidroid /var/log /etc/initramfs-tools
-                        printf 'update_initramfs=no\nbackup_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
-                        rm -f /var/lib/dpkg/lock* /var/cache/apt/archives/lock /var/lib/apt/lists/lock
-                        if command -v debconf-set-selections >/dev/null 2>&1; then
-                            printf 'wireshark-common wireshark-common/install-setuid boolean false\n' | debconf-set-selections || true
-                            printf 'kismet-capture-common kismet-capture-common/install-users string\n' | debconf-set-selections || true
-                            printf 'macchanger macchanger/automatically_run boolean false\n' | debconf-set-selections || true
-                            printf 'sslh sslh/inetd_or_standalone select standalone\n' | debconf-set-selections || true
-                            printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections || true
-                        fi
-                        nice -n 19 dpkg --force-unsafe-io --force-confdef --force-confold --configure -a || true
-                        nice -n 19 apt-get update -y -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                            kali-linux-large
-                        apt-get clean
-                        nice -n 19 apt-get install -y -f -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Dpkg::Options::="--force-unsafe-io" -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-                            kali-linux-everything
-                        apt-get clean
-                        touch /var/lib/kalidroid/kali_everything_v1.done
-                    """.trimIndent()
-                    runGuestSync(everythingCmd, File(kaliEnv.logDir, "install_everything.log"))
-                }
-            } catch (_: Throwable) {
-            } finally {
-                toolsInstallRunning = false
-            }
         }
     }
 
@@ -347,11 +228,16 @@ except Exception:
                 val proxyAlive = vncProxy?.isRunning() == true
                 when {
                     !procAlive -> {
-                        runCatching {
-                            startDesktopInternal(lastGeometry, lastDpi)
-                            if (isVncAlive()) {
-                                _state.value = DesktopState(ready = true)
+                        desktopRestarting = true
+                        try {
+                            runCatching {
+                                startDesktopInternal(lastGeometry, lastDpi)
+                                if (isVncAlive()) {
+                                    _state.value = DesktopState(ready = true)
+                                }
                             }
+                        } finally {
+                            desktopRestarting = false
                         }
                     }
                     !proxyAlive -> {
@@ -406,10 +292,15 @@ except Exception:
                      at-spi-dbus-bus.desktop blueman.desktop pulseaudio.desktop \
                      pipewire.desktop pipewire-pulse.desktop wireplumber.desktop \
                      gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop \
-                     print-applet.desktop update-notifier.desktop; do
+                     print-applet.desktop update-notifier.desktop xdg-user-dirs.desktop \
+                     spice-vdagent.desktop geoclue-demo-agent.desktop tracker-miner-fs-3.desktop \
+                     org.gnome.Evolution-alarm-notify.desktop; do
                 printf '[Desktop Entry]\nHidden=true\n' > "/root/.config/autostart/${'$'}s"
             done
-            for ds in org.xfce.ScreenSaver org.freedesktop.ScreenSaver org.mate.ScreenSaver; do
+            for ds in org.xfce.ScreenSaver org.freedesktop.ScreenSaver org.mate.ScreenSaver \
+                      org.xfce.PowerManager org.a11y.Bus \
+                      org.freedesktop.portal.Desktop org.freedesktop.portal.Documents \
+                      org.freedesktop.portal.PermissionStore org.gtk.vfs.Metadata; do
                 printf '[D-BUS Service]\nName=%s\nExec=/bin/true\n' "${'$'}ds" > "/root/.local/share/dbus-1/services/${'$'}ds.service"
             done
             rm -rf /root/.vnc
@@ -457,6 +348,18 @@ XPEOF
     <property name="AutoSave" type="bool" value="false"/>
     <property name="PromptOnLogout" type="bool" value="false"/>
   </property>
+  <property name="compat" type="empty">
+    <property name="LaunchGNOME" type="bool" value="false"/>
+    <property name="LaunchKDE" type="bool" value="false"/>
+  </property>
+  <property name="startup" type="empty">
+    <property name="ssh-agent" type="empty">
+      <property name="enabled" type="bool" value="false"/>
+    </property>
+    <property name="gpg-agent" type="empty">
+      <property name="enabled" type="bool" value="false"/>
+    </property>
+  </property>
 </channel>
 XSEFEOF
             rm -rf /root/.cache/sessions/* >/dev/null 2>&1 || true
@@ -475,29 +378,24 @@ RESTORE_FILE = os.path.join(STATE_DIR, "restore_apps.json")
 IGNORE_EXES = {
     "xtigervnc", "xstartup", "startxfce4", "xfce4-session", "xfwm4", "xfdesktop",
     "xfce4-panel", "xfsettingsd", "xfce4-notifyd", "xfconfd", "dbus-launch",
-    "dbus-daemon", "at-spi-bus-launcher", "at-spi2-registryd", "gvfsd",
+    "dbus-daemon", "dbus-run-session", "at-spi-bus-launcher", "at-spi2-registryd",
+    "gvfsd", "gvfsd-http", "gvfsd-network", "gvfsd-dnssd", "gvfsd-burn",
     "xdg-desktop-portal", "xdg-desktop-portal-gtk", "xdg-document-portal",
-    "xdg-permission-store", "polkit-gnome-authentication-agent-1",
-    "polkit-mate-authentication-agent-1", "ssh-agent", "gpg-agent", "dconf-service",
+    "xdg-permission-store", "xdg-user-dirs-gtk-update",
+    "polkit-gnome-authentication-agent-1", "polkit-mate-authentication-agent-1",
+    "ssh-agent", "gpg-agent", "dconf-service", "exo-helper-2", "menu-cached",
     "kalidroid-session-sync", "wrapper-2.0", "wrapper-1.0", "xset", "sleep",
     "bash", "zsh", "sh", "dash", "fish", "proot", "apt-get", "apt", "dpkg", "tee",
     "python3", "python", "perl", "xz", "curl", "wget", "true", "false",
     "tumblerd", "xiccd", "light-locker", "xfce4-screensaver", "xfce4-power-manager",
     "xscreensaver", "nm-applet", "blueman-applet", "pulseaudio", "pipewire",
-    "pipewire-pulse", "wireplumber", "gnome-keyring-daemon"
+    "pipewire-pulse", "wireplumber", "gnome-keyring-daemon", "notify-osd"
 }
 SHELL_NAMES = {"bash", "zsh", "sh", "dash", "fish"}
 CHILD_MARKERS = (
     "-contentproc", "--type=renderer", "--type=gpu-process", "--type=utility",
     "--type=zygote", "--type=broker", "--type=crashpad-handler", "webextensions"
 )
-
-def display_alive():
-    try:
-        r = subprocess.run(["xset", "q"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-        return r.returncode == 0
-    except Exception:
-        return False
 
 def read_proc_info():
     procs = {}
@@ -536,10 +434,17 @@ def read_proc_info():
             continue
     return procs
 
+def display_alive(procs=None):
+    if not os.path.exists("/tmp/.X11-unix/X1"):
+        return False
+    if procs is None:
+        procs = read_proc_info()
+    return any(p["exe"].lower() == "xtigervnc" for p in procs.values())
+
 def wait_for_desktop():
     for _ in range(40):
-        if display_alive():
-            procs = read_proc_info()
+        procs = read_proc_info()
+        if display_alive(procs):
             exes = {p["exe"].lower() for p in procs.values()}
             if "xfwm4" in exes or "xfce4-panel" in exes:
                 time.sleep(0.8)
@@ -548,7 +453,7 @@ def wait_for_desktop():
 
 def restore_apps():
     if not os.path.isfile(RESTORE_FILE):
-        return
+        return False
     try:
         with open(RESTORE_FILE, "r", encoding="utf-8") as f:
             apps = json.load(f)
@@ -559,7 +464,7 @@ def restore_apps():
     except Exception:
         pass
     if not isinstance(apps, list) or not apps:
-        return
+        return False
 
     env = os.environ.copy()
     env.setdefault("DISPLAY", ":1")
@@ -605,9 +510,9 @@ def restore_apps():
             time.sleep(0.25)
         except Exception:
             continue
+    return True
 
-def collect_snapshot():
-    procs = read_proc_info()
+def collect_snapshot(procs, last_payload):
     children_by_ppid = {}
     for p in procs.values():
         children_by_ppid.setdefault(p["ppid"], []).append(p)
@@ -649,21 +554,31 @@ def collect_snapshot():
             continue
         apps.append({"kind": "app", "cmd": p["cmd"], "cwd": p["cwd"]})
 
+    payload = json.dumps(apps, sort_keys=True)
+    if payload == last_payload:
+        return last_payload
     os.makedirs(STATE_DIR, exist_ok=True)
     tmp = SNAP_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(apps, f)
+        f.write(payload)
     os.replace(tmp, SNAP_FILE)
+    return payload
 
 def main():
     wait_for_desktop()
-    restore_apps()
-    while display_alive():
+    if restore_apps():
+        time.sleep(3)
+    last_payload = None
+    while True:
         try:
-            collect_snapshot()
+            procs = read_proc_info()
+            if not display_alive(procs):
+                break
+            last_payload = collect_snapshot(procs, last_payload)
         except Exception:
-            pass
-        time.sleep(4)
+            if not os.path.exists("/tmp/.X11-unix/X1"):
+                break
+        time.sleep(5)
 
 if __name__ == "__main__":
     main()
@@ -720,11 +635,12 @@ PY
             fi
             cat > /root/.config/tigervnc/xstartup <<'XEOF'
 #!/bin/sh
-unset SESSION_MANAGER
-unset DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=/tmp/runtime-root
 mkdir -p ${'$'}XDG_RUNTIME_DIR
 chmod 700 ${'$'}XDG_RUNTIME_DIR
+export NO_AT_BRIDGE=1
+export GTK_A11Y=none
+export GVFS_DISABLE_FUSE=1
 export MOZ_FAKE_NO_SANDBOX=1
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export MOZ_DISABLE_GMP_SANDBOX=1
@@ -734,20 +650,26 @@ export MOZ_DISABLE_UTILITY_SANDBOX=1
 export ELECTRON_DISABLE_SANDBOX=1
 export WINEPREFIX=/root/.wine
 export WINEDEBUG=-all
-if command -v dbus-launch >/dev/null 2>&1; then
-    eval ${'$'}(dbus-launch --sh-syntax)
-fi
 xset s off -dpms s noblank >/dev/null 2>&1 || true
 (sleep 5 && DISPLAY=:1 xset s off -dpms s noblank >/dev/null 2>&1 || true) &
-while xset q >/dev/null 2>&1; do
+while [ -S /tmp/.X11-unix/X1 ]; do
+    xset q >/dev/null 2>&1 || break
+    unset SESSION_MANAGER
+    unset DBUS_SESSION_BUS_ADDRESS
     if [ -x /usr/local/bin/kalidroid-session-sync ]; then
-        pkill -f '/usr/local/bin/kalidroid-session-sync' >/dev/null 2>&1 || true
+        pkill -f '/usr/local/bin/[k]alidroid-session-sync' >/dev/null 2>&1 || true
         if [ -f /var/lib/kalidroid/session_apps.json ] && [ ! -f /var/lib/kalidroid/restore_apps.json ]; then
             mv /var/lib/kalidroid/session_apps.json /var/lib/kalidroid/restore_apps.json || true
         fi
         /usr/local/bin/kalidroid-session-sync >/dev/null 2>&1 &
     fi
-    startxfce4
+    if command -v dbus-run-session >/dev/null 2>&1; then
+        dbus-run-session -- startxfce4
+    elif command -v dbus-launch >/dev/null 2>&1; then
+        dbus-launch --exit-with-session startxfce4
+    else
+        startxfce4
+    fi
     sleep 1
 done
 XEOF
@@ -763,6 +685,11 @@ pref("security.sandbox.rdd.level", 0);
 pref("security.sandbox.socket.level", 0);
 pref("media.rdd-process.enabled", false);
 pref("gfx.webrender.software", true);
+pref("dom.ipc.processCount", 1);
+pref("dom.ipc.processCount.webIsolated", 1);
+pref("fission.autostart", false);
+pref("browser.cache.disk.enable", false);
+pref("browser.cache.memory.capacity", 32768);
 pref("browser.startup.page", 3);
 pref("browser.sessionstore.resume_from_crash", true);
 pref("browser.sessionstore.interval", 5000);
@@ -1189,6 +1116,9 @@ BHEOF
   });
 
   let reconnectTimer = null;
+  let rfbConnected = false;
+  let connectStartedAt = 0;
+
   function scheduleReconnect(delay) {
     if (reconnectTimer) return;
     reconnectTimer = setTimeout(() => {
@@ -1205,17 +1135,21 @@ BHEOF
     if (rfb) {
       const prev = rfb;
       rfb = null;
+      rfbConnected = false;
       try { prev.disconnect(); } catch (_) {}
     }
     try {
       const wsUrl = 'ws://' + window.location.hostname + ':' + (window.location.port || '6080') + '/websockify';
       const client = new RFB(screen, wsUrl);
       rfb = client;
+      rfbConnected = false;
+      connectStartedAt = Date.now();
       client.scaleViewport = true;
-      client.resizeSession = true;
+      client.resizeSession = false;
       client.showDotCursor = true;
       client.addEventListener('connect', () => {
         if (rfb !== client) return;
+        rfbConnected = true;
         const r = canvasRect();
         let tx = r.width / 2, ty = r.height / 2;
         try {
@@ -1230,23 +1164,37 @@ BHEOF
       client.addEventListener('disconnect', () => {
         if (rfb !== client) return;
         rfb = null;
-        scheduleReconnect(350);
+        rfbConnected = false;
+        scheduleReconnect(250);
       });
     } catch (_) {
       rfb = null;
-      scheduleReconnect(600);
+      rfbConnected = false;
+      scheduleReconnect(500);
     }
   }
+  setInterval(() => {
+    if (!rfb || (!rfbConnected && Date.now() - connectStartedAt > 6000)) {
+      scheduleReconnect(100);
+    }
+  }, 2000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !rfb) {
+    if (document.visibilityState === 'visible' && (!rfb || !rfbConnected)) {
       scheduleReconnect(100);
     }
   });
   window.addEventListener('pageshow', () => {
-    if (!rfb) scheduleReconnect(100);
+    if (!rfb || !rfbConnected) scheduleReconnect(100);
   });
+  let resizeResetTimer = null;
   window.triggerDesktopResize = () => {
+    if (!rfb || !rfbConnected || kbdOpen) return;
+    rfb.resizeSession = true;
     window.dispatchEvent(new Event('resize'));
+    clearTimeout(resizeResetTimer);
+    resizeResetTimer = setTimeout(() => {
+      if (rfb) rfb.resizeSession = false;
+    }, 600);
   };
   connect();
 </script>
@@ -1280,7 +1228,11 @@ HEOF
             export DISPLAY=:1
             xset s off -dpms s noblank >/dev/null 2>&1 || true
             /bin/sh /root/.config/tigervnc/xstartup &
+            XSTARTUP_PID=${'$'}!
             wait ${'$'}VNC_PID
+            RC=${'$'}?
+            kill "${'$'}XSTARTUP_PID" 2>/dev/null || true
+            exit ${'$'}RC
         """.trimIndent()
 
         vncProcess = startGuestBackground(
@@ -1305,7 +1257,13 @@ HEOF
             runCatching { vncProcess?.destroyForcibly() }
             vncProcess = null
             runCatching {
-                runGuestSync("pkill -9 -f '[X]tigervnc :1' >/dev/null 2>&1 || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true")
+                runGuestSync(
+                    "pkill -9 -f '[X]tigervnc :1' >/dev/null 2>&1 || true; " +
+                        "pkill -9 -f '/root/.config/tigervnc/[x]startup' >/dev/null 2>&1 || true; " +
+                        "pkill -9 -f '/usr/local/bin/[k]alidroid-session-sync' >/dev/null 2>&1 || true; " +
+                        "pkill -9 -x 'xfce4-session|xfwm4|xfdesktop|xfce4-panel|xfsettingsd|xfconfd' >/dev/null 2>&1 || true; " +
+                        "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /root/.config/tigervnc/*:1.pid || true"
+                )
             }
         }
     }

@@ -10,9 +10,11 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -43,6 +45,9 @@ class MainActivity : AppCompatActivity() {
     private var bound = false
     private var desktopLoaded = false
     private var observeJob: Job? = null
+    private var lastWidth = 0
+    private var lastHeight = 0
+    private var skipBatteryPromptOnce = false
 
     private lateinit var desktopWebView: WebView
     private lateinit var loadingOverlay: View
@@ -100,6 +105,8 @@ class MainActivity : AppCompatActivity() {
 
         desktopWebView = findViewById(R.id.desktopWebView)
         loadingOverlay = findViewById(R.id.loadingOverlay)
+        lastWidth = resources.displayMetrics.widthPixels
+        lastHeight = resources.displayMetrics.heightPixels
 
         configureWebView(desktopWebView)
 
@@ -121,11 +128,22 @@ class MainActivity : AppCompatActivity() {
         desktopWebView.onResume()
         desktopWebView.resumeTimers()
         kaliService?.ensureAlive(computePhoneGeometry())
+        if (skipBatteryPromptOnce) {
+            skipBatteryPromptOnce = false
+        } else {
+            val prefs = getSharedPreferences("kalidroid_prefs", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("asked_home", false)) {
+                requestBatteryExemptionIfNeeded(prefs)
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(wv: WebView) {
         wv.setBackgroundColor(Color.BLACK)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -181,9 +199,14 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyFullscreen()
-        desktopWebView.postDelayed({
-            desktopWebView.evaluateJavascript("window.triggerDesktopResize && window.triggerDesktopResize()", null)
-        }, 180L)
+        val dm = resources.displayMetrics
+        if (dm.widthPixels != lastWidth || dm.heightPixels != lastHeight) {
+            lastWidth = dm.widthPixels
+            lastHeight = dm.heightPixels
+            desktopWebView.postDelayed({
+                desktopWebView.evaluateJavascript("window.triggerDesktopResize && window.triggerDesktopResize()", null)
+            }, 180L)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -275,14 +298,37 @@ class MainActivity : AppCompatActivity() {
                 val rm = getSystemService(RoleManager::class.java)
                 if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
                     runCatching {
+                        skipBatteryPromptOnce = true
                         startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_HOME), 200)
                         return
                     }
                 }
             }
             runCatching {
+                skipBatteryPromptOnce = true
                 startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+                return
             }
+        }
+        requestBatteryExemptionIfNeeded(prefs)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryExemptionIfNeeded(prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean("asked_battery_opt", false)) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            prefs.edit().putBoolean("asked_battery_opt", true).apply()
+            return
+        }
+        prefs.edit().putBoolean("asked_battery_opt", true).apply()
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
         }
     }
 }
