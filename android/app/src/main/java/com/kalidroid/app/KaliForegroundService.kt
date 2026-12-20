@@ -453,7 +453,6 @@ XPEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-session" version="1.0">
   <property name="general" type="empty">
-    <property name="FailsafeSessionName" type="string" value="xfce4"/>
     <property name="SaveOnExit" type="bool" value="false"/>
     <property name="AutoSave" type="bool" value="false"/>
     <property name="PromptOnLogout" type="bool" value="false"/>
